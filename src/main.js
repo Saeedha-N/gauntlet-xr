@@ -2,6 +2,27 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
+// --- Tunable constants (meters unless noted) -------------------------------
+// Pinch hysteresis: a pinch starts below START and only releases above RELEASE.
+const PINCH_START_DIST = 0.02;
+const PINCH_RELEASE_DIST = 0.04;
+// A starting pinch grabs the nearest free stone whose center is this close to the pinch point.
+const GRAB_RADIUS = 0.06;
+// The nearest free stone this close to the right index fingertip is highlighted.
+const HOVER_RADIUS = 0.08;
+const HOVER_SCALE = 1.1;             // × normal size while hovered
+const HOVER_EMISSIVE_BOOST = 2.0;    // × normal emissiveIntensity while hovered
+// Scatter ring around the user's position when AR starts.
+const SCATTER_MIN_RADIUS = 0.8;
+const SCATTER_MAX_RADIUS = 1.5;
+const SCATTER_ARC_DEG = 180;         // centered on the starting view direction: front and both sides
+const SCATTER_JITTER = 0.2;          // random angle jitter, as a fraction of the angle between stones
+const STONE_HEIGHT = 0.95;           // stone center above the floor (about waist height)
+const PEDESTAL_GAP = 0.04;           // stone center floats this far above its pedestal top
+const ASSUMED_EYE_HEIGHT = 1.6;      // floor estimate below the head if 'local-floor' is not granted
+
+const STONE_NAMES = ['Stone_Power', 'Stone_Space', 'Stone_Reality', 'Stone_Soul', 'Stone_Time', 'Stone_Mind'];
+
 const button = document.getElementById('enter-ar');
 const statusEl = document.getElementById('status');
 const setStatus = (msg) => { statusEl.textContent = msg; };
@@ -44,6 +65,7 @@ new GLTFLoader().load(
     gauntlet = gltf.scene;
     gauntlet.quaternion.copy(WRIST_CORRECTION);
     anchor.add(gauntlet);
+    setUpStones(gauntlet);
     checkSupport();
   },
   undefined,
@@ -53,16 +75,181 @@ new GLTFLoader().load(
   }
 );
 
+// --- Stones ----------------------------------------------------------------
+// All six stones are taken off the glove and placed in the room in world
+// (reference-space) coordinates. Their glove sockets stay, for auto-fit later.
+const UP = new THREE.Vector3(0, 1, 0);
+const PEDESTAL_HEIGHT = STONE_HEIGHT - PEDESTAL_GAP;
+const PEDESTAL_GEOMETRY = new THREE.CylinderGeometry(0.035, 0.06, PEDESTAL_HEIGHT, 24);
+const PEDESTAL_MATERIAL = new THREE.MeshStandardMaterial({ color: 0x2a2a2e, roughness: 0.8, metalness: 0.2 });
+
+const stonesRoot = new THREE.Group(); // identity transform, so stone positions are world positions
+stonesRoot.visible = false;           // shown once the stones are placed in AR
+scene.add(stonesRoot);
+
+// One record per stone: { name, object, restQuat, mats: [{ material, base }], pedestal }
+const stones = [];
+let stonesPlaced = false;
+let heldStone = null;
+let hoveredStone = null;
+let pinching = false;
+let usingFloor = false;
+
+function setUpStones(root) {
+  const missing = [];
+  for (const name of STONE_NAMES) {
+    const object = root.getObjectByName(name);
+    if (!object) {
+      missing.push(name);
+      continue;
+    }
+    // Turn the stone so its table (flat top facet) faces up. The socket's seat
+    // normal is the direction the table faces while it sits on the glove.
+    const socket = root.getObjectByName(name.replace('Stone_', 'Socket_'));
+    const n = socket && socket.userData.seat_normal_gltf;
+    const restQuat = new THREE.Quaternion();
+    if (Array.isArray(n) && n.length === 3) {
+      restQuat.setFromUnitVectors(new THREE.Vector3(...n).normalize(), UP);
+    }
+    // Each stone has its own material, so its glow can change without cloning.
+    const mats = [];
+    object.traverse((o) => {
+      if (o.isMesh) mats.push({ material: o.material, base: o.material.emissiveIntensity });
+    });
+    const pedestal = new THREE.Mesh(PEDESTAL_GEOMETRY, PEDESTAL_MATERIAL);
+    stonesRoot.add(object, pedestal); // re-parenting removes the stone from the glove
+    stones.push({ name, object, restQuat, mats, pedestal });
+  }
+  if (missing.length) console.error(`gauntlet.glb is missing stone(s): ${missing.join(', ')}`);
+}
+
+function shuffled(list) {
+  const a = list.slice();
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+// Spread the stones evenly over an arc in front of and beside the user, at a
+// random distance each. Even spacing plus limited jitter keeps them apart.
+// Returns false if the viewer pose isn't available yet, so it retries next frame.
+function placeStones(frame, refSpace) {
+  const viewer = frame.getViewerPose(refSpace);
+  if (!viewer) return false;
+  const { position: p, orientation: o } = viewer.transform;
+
+  const forward = new THREE.Vector3(0, 0, -1)
+    .applyQuaternion(new THREE.Quaternion(o.x, o.y, o.z, o.w));
+  forward.y = 0;
+  if (forward.lengthSq() < 1e-6) forward.set(0, 0, -1); // looking straight up or down
+  forward.normalize();
+
+  const floorY = usingFloor ? 0 : p.y - ASSUMED_EYE_HEIGHT;
+  const arc = THREE.MathUtils.degToRad(SCATTER_ARC_DEG);
+  const order = shuffled(stones);
+  const step = order.length > 1 ? arc / (order.length - 1) : 0;
+  const start = order.length > 1 ? -arc / 2 : 0;
+
+  setHover(null);
+  order.forEach((s, i) => {
+    const angle = start + i * step + (Math.random() * 2 - 1) * SCATTER_JITTER * step;
+    const radius = THREE.MathUtils.randFloat(SCATTER_MIN_RADIUS, SCATTER_MAX_RADIUS);
+    const dir = forward.clone().applyAxisAngle(UP, angle);
+    s.object.position.set(p.x + dir.x * radius, floorY + STONE_HEIGHT, p.z + dir.z * radius);
+    s.object.quaternion.copy(s.restQuat);
+    s.object.scale.setScalar(1);
+    s.pedestal.position.set(s.object.position.x, floorY + PEDESTAL_HEIGHT / 2, s.object.position.z);
+  });
+  stonesRoot.visible = true;
+  return true;
+}
+
+function resetStones() {
+  heldStone = null;
+  pinching = false;
+  setHover(null);
+  stonesPlaced = false;
+  stonesRoot.visible = false;
+}
+
+function nearestFreeStone(point, maxDist) {
+  let best = null;
+  let bestDist = maxDist;
+  for (const s of stones) {
+    if (s === heldStone) continue;
+    const d = s.object.position.distanceTo(point);
+    if (d < bestDist) {
+      best = s;
+      bestDist = d;
+    }
+  }
+  return best;
+}
+
+function setHover(stone) {
+  if (stone === hoveredStone) return;
+  if (hoveredStone) applyHighlight(hoveredStone, false);
+  hoveredStone = stone;
+  if (stone) applyHighlight(stone, true);
+}
+
+function applyHighlight(s, on) {
+  s.object.scale.setScalar(on ? HOVER_SCALE : 1);
+  for (const m of s.mats) m.material.emissiveIntensity = m.base * (on ? HOVER_EMISSIVE_BOOST : 1);
+}
+
 // --- Hand tracking ---------------------------------------------------------
 // three.js only draws hand meshes if you attach an XRHandModelFactory model to
 // renderer.xr.getHand(i). We don't, and hide the hand groups just in case.
 for (let i = 0; i < 2; i++) renderer.xr.getHand(i).visible = false;
 
-function findLeftHand(session) {
+function findHand(session, handedness) {
   for (const source of session.inputSources) {
-    if (source.hand && source.handedness === 'left') return source.hand;
+    if (source.hand && source.handedness === handedness) return source.hand;
   }
   return null;
+}
+
+// Right hand: pinch-to-grab and hover.
+const thumbPos = new THREE.Vector3();
+const indexPos = new THREE.Vector3();
+const pinchPoint = new THREE.Vector3();
+
+function updateRightHand(frame, refSpace) {
+  const hand = findHand(frame.session, 'right');
+  const thumb = hand && hand.get('thumb-tip');
+  const index = hand && hand.get('index-finger-tip');
+  const thumbPose = thumb && frame.getJointPose(thumb, refSpace);
+  const indexPose = index && frame.getJointPose(index, refSpace);
+  if (!thumbPose || !indexPose) {
+    // Right hand not tracked: drop any held stone where it last was.
+    heldStone = null;
+    pinching = false;
+    setHover(null);
+    return;
+  }
+
+  const t = thumbPose.transform.position;
+  const ix = indexPose.transform.position;
+  thumbPos.set(t.x, t.y, t.z);
+  indexPos.set(ix.x, ix.y, ix.z);
+  pinchPoint.addVectors(thumbPos, indexPos).multiplyScalar(0.5);
+  const gap = thumbPos.distanceTo(indexPos);
+
+  if (!pinching && gap < PINCH_START_DIST) {
+    pinching = true;
+    heldStone = nearestFreeStone(pinchPoint, GRAB_RADIUS); // null if nothing is close enough
+  } else if (pinching && gap > PINCH_RELEASE_DIST) {
+    pinching = false;
+    heldStone = null; // dropped: it stays where it is (no snapping yet)
+  }
+
+  if (heldStone) heldStone.object.position.copy(pinchPoint);
+
+  // Hover marks stones you could grab now, so nothing is highlighted while holding one.
+  setHover(heldStone ? null : nearestFreeStone(indexPos, HOVER_RADIUS));
 }
 
 // Desktop / pre-AR preview: glove upright in front of the camera.
@@ -75,7 +262,7 @@ const PREVIEW_POS = new THREE.Vector3(0, -0.05, 0);
 renderer.setAnimationLoop((time, frame) => {
   if (frame) {
     const refSpace = renderer.xr.getReferenceSpace();
-    const hand = findLeftHand(frame.session);
+    const hand = findHand(frame.session, 'left');
     const wrist = hand && hand.get('wrist');
     const pose = wrist && frame.getJointPose(wrist, refSpace);
     if (pose) {
@@ -85,6 +272,9 @@ renderer.setAnimationLoop((time, frame) => {
     } else {
       anchor.visible = false; // left hand not tracked this frame
     }
+
+    if (!stonesPlaced) stonesPlaced = placeStones(frame, refSpace);
+    if (stonesPlaced) updateRightHand(frame, refSpace);
   } else {
     // Undo the wrist correction so the preview shows fingers up, back to the viewer, then spin.
     previewEuler.set(0, time * 0.0005, 0);
@@ -131,11 +321,14 @@ button.addEventListener('click', async () => {
     try {
       await session.requestReferenceSpace('local-floor');
       renderer.xr.setReferenceSpaceType('local-floor');
+      usingFloor = true;
     } catch {
       renderer.xr.setReferenceSpaceType('local');
+      usingFloor = false;
     }
 
     session.addEventListener('end', () => {
+      resetStones(); // re-scattered around you on the next session
       button.disabled = false;
       button.textContent = 'Enter AR';
       setStatus('AR session ended.');
@@ -143,7 +336,7 @@ button.addEventListener('click', async () => {
 
     await renderer.xr.setSession(session);
     button.textContent = 'In AR…';
-    setStatus('In AR. Show your left hand.');
+    setStatus('In AR. Show your left hand; pinch the stones with your right.');
   } catch (err) {
     console.error(err);
     button.disabled = false;
