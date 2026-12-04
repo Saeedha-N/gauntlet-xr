@@ -225,6 +225,10 @@ const SYNTH_SURGE_GAIN = 1.6;        // …and louder
 // Also switched on by adding ?debug to the page URL (handy on the headset).
 const DEBUG_DEFAULT = false;
 const DEBUG = DEBUG_DEFAULT || new URLSearchParams(location.search).has('debug');
+const FPS_UPDATE_INTERVAL = 0.5;     // s between FPS readout updates (DEBUG only)
+const FPS_TARGET = 72;               // readout turns red below this
+const FPS_PANEL_WIDTH = 0.06;        // m: readout sprite on the glove…
+const FPS_PANEL_OFFSET = [0, -0.07, -0.12]; // …at this glove-frame position (above the back of the cuff)
 
 // Assets preloaded before Enter AR is enabled.
 const VFX_TEXTURE_NAMES = [
@@ -912,6 +916,7 @@ function setUpVfx() {
     batches[name] = new SpriteBatch(textures[name], name === SPARK_TEXTURE ? MAX_PARTICLES + 16 : SPRITE_BATCH_CAPACITY);
   }
   sampleGloveSurface();
+  setUpFps();
   vfxReady = true;
 }
 
@@ -1671,6 +1676,49 @@ function updateAudio() {
   }
 }
 
+// --- DEBUG FPS readout -----------------------------------------------------
+// In the headset it's a small sprite on the glove cuff; on desktop, a corner label.
+let fps = null; // { ctx, tex, panel, el, frames, since }
+
+function setUpFps() {
+  if (!DEBUG) return;
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 48;
+  const tex = new THREE.CanvasTexture(canvas);
+  const panel = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true }));
+  panel.scale.set(FPS_PANEL_WIDTH, (FPS_PANEL_WIDTH * canvas.height) / canvas.width, 1);
+  panel.position.fromArray(FPS_PANEL_OFFSET);
+  panel.renderOrder = 1001;
+  gauntlet.add(panel);
+  const el = document.createElement('div');
+  el.style.cssText = 'position:fixed;top:8px;left:8px;font:12px monospace;color:#8f8;background:#0008;padding:2px 6px';
+  document.body.appendChild(el);
+  fps = { ctx: canvas.getContext('2d'), tex, panel, el, frames: 0, since: 0 };
+}
+
+function updateFps() {
+  if (!fps) return;
+  fps.frames++;
+  if (!fps.since) fps.since = now;
+  if (now - fps.since < FPS_UPDATE_INTERVAL) return;
+  const value = fps.frames / (now - fps.since);
+  fps.frames = 0;
+  fps.since = now;
+  const label = `${value.toFixed(0)} fps`;
+  const g = fps.ctx;
+  g.clearRect(0, 0, 128, 48);
+  g.fillStyle = 'rgba(0,0,0,0.6)';
+  g.fillRect(0, 0, 128, 48);
+  g.fillStyle = value >= FPS_TARGET - 1 ? '#7f7' : '#f66';
+  g.font = 'bold 30px monospace';
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.fillText(label, 64, 25);
+  fps.tex.needsUpdate = true;
+  fps.el.textContent = `${label}  particles ${P.n}  effects ${effects.length}`;
+}
+
 // Compile every effect shader before entering XR, so the first burst doesn't hitch.
 async function precompileVfx() {
   const hidden = [];
@@ -1748,7 +1796,7 @@ let vfxReady = false;
 
 renderer.setAnimationLoop((time, frame) => {
   const t = time / 1000;
-  dt = now ? Math.min(t - now, 0.1) : 0;
+  dt = now ? Math.min(Math.max(t - now, 0), 0.1) : 0; // the clock source changes when XR starts/ends
   now = t;
 
   if (frame) {
@@ -1790,6 +1838,7 @@ renderer.setAnimationLoop((time, frame) => {
     updateParticles(dt, SPARK_GRAVITY, SPARK_DRAG);
     endVfxFrame();
     updateAudio();
+    updateFps();
   }
   renderer.render(scene, camera);
 });
