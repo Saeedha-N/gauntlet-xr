@@ -163,6 +163,64 @@ const SURGE_STONE_PULSE_PEAK = 4.0;  // × base emissive intensity at the top of
 const SURGE_GLOW_GROWTH = 0.6;       // glow sprite grows by up to this fraction during the pulse
 const SURGE_GLOW_OPACITY = 0.6;      // extra glow opacity at the top of a pulse
 
+// --- Audio (Web Audio; gains are linear 0..1) ------------------------------
+const MASTER_GAIN = 1.0;
+const PANNER_REF_DISTANCE = 0.5;     // m: HRTF panners play at full level inside this distance
+const PANNER_ROLLOFF = 1;            // inverse-distance rolloff beyond it
+const CHARGE_GAIN_MAX = 0.6;         // charge.mp3 level at the socket; 0 at FIT_SHRINK_DISTANCE
+const CHARGE_LOOP = true;            // repeat charge.mp3 while the stone stays in range
+const CHARGE_FADE = 0.08;            // s: fade-out on release or fit
+const CHARGE_GAIN_SMOOTHING = 0.03;  // s time constant for the proximity volume
+const CLICK_GAIN = 0.8;              // stone_click at t = 0
+const DUCK_GAIN = 0.15;              // master gain at the bottom of the "suck-in"…
+const DUCK_TIME = 0.06;              // …ramped down over 0–0.06 s, restored as the hit lands
+const BOOM_GAIN = 1.0;               // impact_boom at t = DUCK_TIME
+const CRACKLE_GAIN = 0.6;            // crackle at t = DUCK_TIME
+const HUM_HIT_GAIN = 0.4;            // hum_loop played once at t = DUCK_TIME…
+const HUM_HIT_FADE = 2.5;            // …fading out over this
+const FIT_SOUND_TAIL = 3.5;          // s the fit's panner lives (longest layer plus margin)
+const STONE_PLAYBACK_RATES = {       // per-stone variety, applied to boom, crackle and hum
+  Stone_Space: 1.05,
+  Stone_Reality: 0.95,
+  Stone_Soul: 1.0,
+  Stone_Time: 1.1,
+  Stone_Mind: 0.9,
+  Stone_Power: 1.0,
+};
+const SURGE_GAIN = 1.0;              // complete_surge
+const HUM_LOOP_GAIN = 0.25;          // hum_loop, looping after the surge for as long as the glove is worn
+const HUM_LOOP_FADE_IN = 1.0;        // s, overlapping the end of the surge
+const HUM_LOOP_STOP_FADE = 0.3;      // s, on reset or session end
+const HUM_WEAR_SMOOTHING = 0.15;     // s time constant: hum fades while the left hand isn't tracked
+// Fallback synthesis, used per layer when its file failed to load.
+const SYNTH_CHARGE_FREQ_START = 300; // Hz, triangle…
+const SYNTH_CHARGE_FREQ_END = 900;   // …rising over…
+const SYNTH_CHARGE_TIME = 1.0;       // …this many seconds, with rising gain
+const SYNTH_CHARGE_GAIN_START = 0.1;
+const SYNTH_CLICK_LENGTH = 0.003;    // s noise burst…
+const SYNTH_CLICK_HIGHPASS = 3000;   // …through this highpass (Hz)
+const SYNTH_BOOM_FREQ_START = 110;   // Hz sine sweep…
+const SYNTH_BOOM_FREQ_END = 28;
+const SYNTH_BOOM_TIME = 0.7;         // s
+const SYNTH_BOOM_ATTACK = 0.005;     // s
+const SYNTH_BOOM_NOISE_TIME = 0.15;  // s of filtered noise on the attack…
+const SYNTH_BOOM_NOISE_LOWPASS = 900; // …below this (Hz)
+const SYNTH_BOOM_NOISE_GAIN = 0.6;
+const SYNTH_CRACKLE_LOW = 2000;      // Hz, bandpass edges
+const SYNTH_CRACKLE_HIGH = 8000;
+const SYNTH_CRACKLE_TIME = 1.2;      // s
+const SYNTH_CRACKLE_GATE_MIN = 0.010; // s between random on/off flips
+const SYNTH_CRACKLE_GATE_MAX = 0.040;
+const SYNTH_HUM_FREQS = [55, 110];   // Hz, each doubled with a detuned copy
+const SYNTH_HUM_DETUNE = 0.8;        // Hz offset of the copy
+const SYNTH_HUM_HIGH_FREQ = 330;
+const SYNTH_HUM_HIGH_GAIN = 0.12;
+const SYNTH_HUM_TREMOLO = 4;         // Hz
+const SYNTH_HUM_TREMOLO_DEPTH = 0.35;
+const SYNTH_HUM_GAIN = 0.35;         // per sine
+const SYNTH_SURGE_TIME = 3.0;        // s: boom + crackle + hum together…
+const SYNTH_SURGE_GAIN = 1.6;        // …and louder
+
 // Debug: per-frame held-stone distance log, asset load table, FPS readout.
 // Also switched on by adding ?debug to the page URL (handy on the headset).
 const DEBUG_DEFAULT = false;
@@ -488,6 +546,7 @@ function returnStonesHome() {
 function resetAll() {
   returnStonesHome();
   stopAllEffects();
+  stopAllAudio(); // includes the hum
 }
 
 function resetStones() {
@@ -1242,6 +1301,7 @@ function playFitBurst(stoneName) {
   if (!s || !s.socket) return;
   if (DEBUG) console.log(`[fit] ${stoneName} seated: burst`);
   effects.push(new FitBurst(s));
+  playFitAudio(s);
   effects.push(new ArcCrawl({
     start: now + CRAWL_START, duration: CRAWL_END - CRAWL_START, sources: [s], tints: [s.tint], density: 1,
   }));
@@ -1259,6 +1319,7 @@ function playCompleteSurge() {
   }
   triggerWhiteout(now, SURGE_WHITEOUT_HOLD);
   surgePulseStart = now;
+  playSurgeAudio();
 }
 
 function stopAllEffects() {
@@ -1266,6 +1327,348 @@ function stopAllEffects() {
   whiteouts.length = 0;
   P.n = 0;
   surgePulseStart = -Infinity;
+}
+
+// --- Audio -----------------------------------------------------------------
+// The AudioContext is created (and resumed) inside the Enter AR tap, or on the
+// first desktop key press. Every effect plays through its own HRTF panner that
+// follows a point on the glove, into one master gain.
+let audioCtx = null;
+let masterGain = null;
+let noiseBuffer = null;
+
+function ensureAudio() {
+  if (!audioCtx) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) {
+      console.warn('Web Audio is not available: no sound.');
+      return;
+    }
+    audioCtx = new AC();
+    masterGain = audioCtx.createGain();
+    masterGain.gain.value = MASTER_GAIN;
+    masterGain.connect(audioCtx.destination);
+    noiseBuffer = audioCtx.createBuffer(1, audioCtx.sampleRate * 2, audioCtx.sampleRate);
+    const d = noiseBuffer.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  }
+  if (audioCtx.state !== 'running') audioCtx.resume().catch((err) => console.warn('AudioContext resume failed:', err));
+}
+
+// Panners. `target` is an Object3D whose world position the sound follows.
+const emitters = []; // { panner, target, until }
+const _ap = new THREE.Vector3();
+const _aq = new THREE.Quaternion();
+const _as = new THREE.Vector3();
+const _af = new THREE.Vector3();
+const _au = new THREE.Vector3();
+
+function setXYZ(x, y, z, px, py, pz, legacy) {
+  if (px) {
+    px.value = x; py.value = y; pz.value = z;
+  } else legacy(x, y, z);
+}
+
+function placeEmitter(e) {
+  _ap.setFromMatrixPosition(e.target.matrixWorld);
+  const p = e.panner;
+  setXYZ(_ap.x, _ap.y, _ap.z, p.positionX, p.positionY, p.positionZ, (x, y, z) => p.setPosition(x, y, z));
+}
+
+function createEmitter(target, lifetime) {
+  const panner = audioCtx.createPanner();
+  panner.panningModel = 'HRTF';
+  panner.distanceModel = 'inverse';
+  panner.refDistance = PANNER_REF_DISTANCE;
+  panner.rolloffFactor = PANNER_ROLLOFF;
+  panner.connect(masterGain);
+  const e = { panner, target, until: audioCtx.currentTime + lifetime };
+  placeEmitter(e);
+  emitters.push(e);
+  return e;
+}
+
+function updateListener() {
+  camera.matrixWorld.decompose(_ap, _aq, _as); // in XR, three keeps this camera on the head pose
+  _af.set(0, 0, -1).applyQuaternion(_aq);
+  _au.set(0, 1, 0).applyQuaternion(_aq);
+  const L = audioCtx.listener;
+  setXYZ(_ap.x, _ap.y, _ap.z, L.positionX, L.positionY, L.positionZ, (x, y, z) => L.setPosition(x, y, z));
+  if (L.forwardX) {
+    L.forwardX.value = _af.x; L.forwardY.value = _af.y; L.forwardZ.value = _af.z;
+    L.upX.value = _au.x; L.upY.value = _au.y; L.upZ.value = _au.z;
+  } else {
+    L.setOrientation(_af.x, _af.y, _af.z, _au.x, _au.y, _au.z);
+  }
+}
+
+// One sound layer: the decoded file if it loaded, else its synthesized fallback.
+// Returns { out: GainNode, stop(fade) }.
+function playLayer(name, dest, { when = audioCtx.currentTime, gain = 1, rate = 1, loop = false, fadeOut = 0 } = {}) {
+  const out = audioCtx.createGain();
+  out.gain.value = gain;
+  out.connect(dest);
+  let sources;
+  const buffer = audioBuffers[name];
+  if (buffer) {
+    const src = audioCtx.createBufferSource();
+    src.buffer = buffer;
+    src.playbackRate.value = rate;
+    src.loop = loop;
+    src.connect(out);
+    src.start(when);
+    sources = [src];
+  } else {
+    sources = SYNTHS[name](when, rate, out, loop);
+  }
+  if (fadeOut > 0) {
+    out.gain.setValueAtTime(gain, when);
+    out.gain.linearRampToValueAtTime(0, when + fadeOut);
+    for (const s of sources) safeStop(s, when + fadeOut + 0.05);
+  }
+  return {
+    out,
+    stop(fade) {
+      const t = audioCtx.currentTime;
+      out.gain.cancelScheduledValues(t);
+      out.gain.setValueAtTime(out.gain.value, t);
+      out.gain.linearRampToValueAtTime(0, t + fade);
+      for (const s of sources) safeStop(s, t + fade + 0.02);
+    },
+  };
+}
+
+function safeStop(source, t) {
+  try {
+    source.stop(t);
+  } catch {
+    // already stopped
+  }
+}
+
+// --- Fallback synthesis (one function per sound file) -----------------------
+// Each schedules its nodes at time t into `out` and returns the source nodes.
+function noiseSource(t) {
+  const src = audioCtx.createBufferSource();
+  src.buffer = noiseBuffer;
+  src.loop = true;
+  src.start(t, Math.random() * noiseBuffer.duration);
+  return src;
+}
+
+function synthBoom(t, rate, out) {
+  const ctx = audioCtx;
+  const osc = ctx.createOscillator();
+  osc.type = 'sine';
+  osc.frequency.setValueAtTime(SYNTH_BOOM_FREQ_START * rate, t);
+  osc.frequency.exponentialRampToValueAtTime(SYNTH_BOOM_FREQ_END * rate, t + SYNTH_BOOM_TIME);
+  const env = ctx.createGain();
+  env.gain.setValueAtTime(0, t);
+  env.gain.linearRampToValueAtTime(1, t + SYNTH_BOOM_ATTACK);
+  env.gain.exponentialRampToValueAtTime(0.001, t + SYNTH_BOOM_TIME);
+  osc.connect(env).connect(out);
+  osc.start(t);
+  osc.stop(t + SYNTH_BOOM_TIME + 0.05);
+  const noise = noiseSource(t);
+  const lp = ctx.createBiquadFilter();
+  lp.type = 'lowpass';
+  lp.frequency.value = SYNTH_BOOM_NOISE_LOWPASS;
+  const nEnv = ctx.createGain();
+  nEnv.gain.setValueAtTime(SYNTH_BOOM_NOISE_GAIN, t);
+  nEnv.gain.linearRampToValueAtTime(0, t + SYNTH_BOOM_NOISE_TIME);
+  noise.connect(lp).connect(nEnv).connect(out);
+  noise.stop(t + SYNTH_BOOM_NOISE_TIME + 0.02);
+  return [osc, noise];
+}
+
+function synthCrackle(t, rate, out, duration = SYNTH_CRACKLE_TIME) {
+  const ctx = audioCtx;
+  const noise = noiseSource(t);
+  const bp = ctx.createBiquadFilter();
+  bp.type = 'bandpass';
+  const center = Math.sqrt(SYNTH_CRACKLE_LOW * SYNTH_CRACKLE_HIGH);
+  bp.frequency.value = center * rate;
+  bp.Q.value = center / (SYNTH_CRACKLE_HIGH - SYNTH_CRACKLE_LOW);
+  const gate = ctx.createGain();
+  gate.gain.setValueAtTime(0, t);
+  for (let at = t; at < t + duration; at += THREE.MathUtils.randFloat(SYNTH_CRACKLE_GATE_MIN, SYNTH_CRACKLE_GATE_MAX)) {
+    gate.gain.setValueAtTime(Math.random() < 0.5 ? 1 : 0, at);
+  }
+  gate.gain.setValueAtTime(0, t + duration);
+  noise.connect(bp).connect(gate).connect(out);
+  noise.stop(t + duration + 0.02);
+  return [noise];
+}
+
+function synthHum(t, rate, out, loop, duration = HUM_HIT_FADE) {
+  const ctx = audioCtx;
+  const sum = ctx.createGain();
+  sum.gain.value = 1 - SYNTH_HUM_TREMOLO_DEPTH / 2;
+  const lfo = ctx.createOscillator();
+  lfo.frequency.value = SYNTH_HUM_TREMOLO;
+  const depth = ctx.createGain();
+  depth.gain.value = SYNTH_HUM_TREMOLO_DEPTH / 2;
+  lfo.connect(depth).connect(sum.gain);
+  const sources = [lfo];
+  const tone = (freq, level) => {
+    const o = ctx.createOscillator();
+    o.type = 'sine';
+    o.frequency.value = freq * rate;
+    const g = ctx.createGain();
+    g.gain.value = level;
+    o.connect(g).connect(sum);
+    sources.push(o);
+  };
+  for (const f of SYNTH_HUM_FREQS) {
+    tone(f, SYNTH_HUM_GAIN);
+    tone(f + SYNTH_HUM_DETUNE, SYNTH_HUM_GAIN);
+  }
+  tone(SYNTH_HUM_HIGH_FREQ, SYNTH_HUM_HIGH_GAIN);
+  sum.connect(out);
+  for (const s of sources) {
+    s.start(t);
+    if (!loop) s.stop(t + duration + 0.05);
+  }
+  return sources;
+}
+
+const SYNTHS = {
+  charge(t, rate, out) {
+    const osc = audioCtx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(SYNTH_CHARGE_FREQ_START, t);
+    osc.frequency.exponentialRampToValueAtTime(SYNTH_CHARGE_FREQ_END, t + SYNTH_CHARGE_TIME);
+    const env = audioCtx.createGain();
+    env.gain.setValueAtTime(SYNTH_CHARGE_GAIN_START, t);
+    env.gain.linearRampToValueAtTime(1, t + SYNTH_CHARGE_TIME);
+    osc.connect(env).connect(out);
+    osc.start(t); // held at the top pitch until stopped
+    return [osc];
+  },
+  stone_click(t, rate, out) {
+    const noise = noiseSource(t);
+    const hp = audioCtx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.value = SYNTH_CLICK_HIGHPASS;
+    const env = audioCtx.createGain();
+    env.gain.setValueAtTime(1, t);
+    env.gain.linearRampToValueAtTime(0, t + SYNTH_CLICK_LENGTH);
+    noise.connect(hp).connect(env).connect(out);
+    noise.stop(t + SYNTH_CLICK_LENGTH + 0.01);
+    return [noise];
+  },
+  impact_boom: synthBoom,
+  crackle: (t, rate, out) => synthCrackle(t, rate, out),
+  hum_loop: (t, rate, out, loop) => synthHum(t, rate, out, loop),
+  complete_surge(t, rate, out) {
+    const loud = audioCtx.createGain();
+    loud.gain.value = SYNTH_SURGE_GAIN;
+    loud.connect(out);
+    const humOut = audioCtx.createGain();
+    humOut.gain.setValueAtTime(1, t);
+    humOut.gain.linearRampToValueAtTime(0, t + SYNTH_SURGE_TIME);
+    humOut.connect(loud);
+    return [
+      ...synthBoom(t, rate, loud),
+      ...synthCrackle(t, rate, loud, SYNTH_SURGE_TIME),
+      ...synthHum(t, rate, humOut, false, SYNTH_SURGE_TIME),
+    ];
+  },
+};
+
+// --- Sound events ----------------------------------------------------------
+let chargeVoice = null; // { stone, emitter, layer } while a held stone is in range
+let humVoice = null;    // { layer, gate, emitter, worn } after the complete surge
+
+function updateChargeAudio() {
+  const target = heldStone && heldStone.inRange ? heldStone : null;
+  if (chargeVoice && chargeVoice.stone !== target) stopCharge();
+  if (!target) return;
+  if (!chargeVoice) {
+    const emitter = createEmitter(target.socket, Infinity);
+    chargeVoice = { stone: target, emitter, layer: playLayer('charge', emitter.panner, { gain: 0, loop: CHARGE_LOOP }) };
+  }
+  chargeVoice.layer.out.gain.setTargetAtTime(CHARGE_GAIN_MAX * target.charge, audioCtx.currentTime, CHARGE_GAIN_SMOOTHING);
+}
+
+function stopCharge() {
+  if (!chargeVoice) return;
+  chargeVoice.layer.stop(CHARGE_FADE);
+  chargeVoice.emitter.until = audioCtx.currentTime + CHARGE_FADE + 0.1;
+  chargeVoice = null;
+}
+
+function playFitAudio(s) {
+  if (!audioCtx) return;
+  stopCharge();
+  const t0 = audioCtx.currentTime;
+  const hit = t0 + DUCK_TIME;
+  const rate = STONE_PLAYBACK_RATES[s.name] || 1;
+  const panner = createEmitter(s.socket, FIT_SOUND_TAIL).panner;
+  playLayer('stone_click', panner, { when: t0, gain: CLICK_GAIN });
+  // The "suck-in": duck everything for 60 ms, then the hit lands at full level.
+  const g = masterGain.gain;
+  g.cancelScheduledValues(t0);
+  g.setValueAtTime(MASTER_GAIN, t0);
+  g.linearRampToValueAtTime(DUCK_GAIN, hit);
+  g.setValueAtTime(MASTER_GAIN, hit);
+  playLayer('impact_boom', panner, { when: hit, gain: BOOM_GAIN, rate });
+  playLayer('crackle', panner, { when: hit, gain: CRACKLE_GAIN, rate });
+  playLayer('hum_loop', panner, { when: hit, gain: HUM_HIT_GAIN, rate, fadeOut: HUM_HIT_FADE });
+}
+
+function playSurgeAudio() {
+  if (!audioCtx) return;
+  const t0 = audioCtx.currentTime;
+  const surgeLength = audioBuffers.complete_surge ? audioBuffers.complete_surge.duration : SYNTH_SURGE_TIME;
+  playLayer('complete_surge', createEmitter(gauntlet, surgeLength + 0.5).panner, { when: t0, gain: SURGE_GAIN });
+  // Then the hum loops at the glove, fading in under the end of the surge.
+  stopHum();
+  const start = t0 + Math.max(0, surgeLength - HUM_LOOP_FADE_IN);
+  const emitter = createEmitter(gauntlet, Infinity);
+  const gate = audioCtx.createGain();
+  gate.gain.value = anchor.visible ? 1 : 0;
+  gate.connect(emitter.panner);
+  const layer = playLayer('hum_loop', gate, { when: start, gain: 0, loop: true });
+  layer.out.gain.setValueAtTime(0, start);
+  layer.out.gain.linearRampToValueAtTime(HUM_LOOP_GAIN, start + HUM_LOOP_FADE_IN);
+  humVoice = { layer, gate, emitter, worn: anchor.visible };
+}
+
+function stopHum() {
+  if (!humVoice) return;
+  humVoice.layer.stop(HUM_LOOP_STOP_FADE);
+  humVoice.emitter.until = audioCtx.currentTime + HUM_LOOP_STOP_FADE + 0.1;
+  humVoice = null;
+}
+
+function stopAllAudio() {
+  if (!audioCtx) return;
+  stopCharge();
+  stopHum();
+  masterGain.gain.cancelScheduledValues(audioCtx.currentTime);
+  masterGain.gain.setValueAtTime(MASTER_GAIN, audioCtx.currentTime);
+}
+
+function updateAudio() {
+  if (!audioCtx) return;
+  updateListener();
+  updateChargeAudio();
+  if (humVoice && humVoice.worn !== anchor.visible) {
+    // "For as long as the glove is worn": fade while the left hand is lost.
+    humVoice.worn = anchor.visible;
+    humVoice.gate.gain.setTargetAtTime(anchor.visible ? 1 : 0, audioCtx.currentTime, HUM_WEAR_SMOOTHING);
+  }
+  const t = audioCtx.currentTime;
+  for (let i = emitters.length - 1; i >= 0; i--) {
+    const e = emitters[i];
+    if (t > e.until) {
+      e.panner.disconnect();
+      emitters.splice(i, 1);
+    } else {
+      placeEmitter(e);
+    }
+  }
 }
 
 // Compile every effect shader before entering XR, so the first burst doesn't hitch.
@@ -1386,6 +1789,7 @@ renderer.setAnimationLoop((time, frame) => {
     updateEffects();
     updateParticles(dt, SPARK_GRAVITY, SPARK_DRAG);
     endVfxFrame();
+    updateAudio();
   }
   renderer.render(scene, camera);
 });
@@ -1415,6 +1819,7 @@ async function checkSupport() {
 }
 
 button.addEventListener('click', async () => {
+  ensureAudio(); // must happen inside the tap, before any await
   button.disabled = true;
   try {
     const session = await navigator.xr.requestSession('immersive-ar', {
@@ -1453,6 +1858,7 @@ button.addEventListener('click', async () => {
 // --- Desktop test keys -----------------------------------------------------
 window.addEventListener('keydown', (e) => {
   if (e.repeat || !vfxReady) return;
+  ensureAudio();
   if (e.key === '0') {
     resetAll();
     return;
