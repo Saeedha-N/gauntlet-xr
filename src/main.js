@@ -58,6 +58,49 @@ const DESKTOP_ROW_Y = 0.23;
 const DESKTOP_ROW_Z = -0.05;
 const DESKTOP_ROW_HALF_WIDTH = 0.3;
 
+// --- Fit burst (playFitBurst) ----------------------------------------------
+// Times in seconds from t = 0, the moment the stone is seated. Sizes in meters.
+const BURST_START = 0.05;            // the white-out, flare and the rest start here
+const WHITEOUT_ENABLED = true;
+const WHITEOUT_COLOR = '#FFF4DC';    // warm white, full-view quad
+const WHITEOUT_OPACITY = 0.7;
+const WHITEOUT_HOLD = 0.08;          // s at full opacity…
+const WHITEOUT_FADE = 0.35;          // …then fades over this
+const FLARE_SIZE = 0.35;             // star_09 core, untinted (white-hot)
+const FLARE_GROW = 0.08;             // s: 0 → FLARE_SIZE
+const FLARE_FADE = 0.6;
+const MAGIC_SIZE_RATIO = 1.25;       // magic_05 (tinted) relative to FLARE_SIZE
+const MAGIC_ROTATION_DEG = 15;
+const MAGIC_OPACITY = 0.85;
+const MAGIC_FADE = 0.8;
+const STREAK_WIDTH = 0.7;            // flare_01 stretched into a horizontal lens streak
+const STREAK_HEIGHT = 0.05;
+const STREAK_TINT = 0.35;            // 0 = white, 1 = full tint
+const STREAK_FADE = 0.5;
+const RAYS_SIZE_START = 0.15;        // scorch_01 light rays at the socket
+const RAYS_SIZE_END = 0.5;
+const RAYS_OPACITY = 0.8;
+const RAYS_FADE = 0.6;
+const RAYS_SPIN = 0.5;               // rad/s
+const HALO_SIZE = 0.55;              // circle_05, larger than the flare
+const HALO_OPACITY = 0.55;
+const HALO_FADE = 1.0;
+const BURST_LIGHT_PEAK = 6;          // point light at the socket, in the tint
+const BURST_LIGHT_DECAY = 0.8;       // s back to 0
+const BURST_LIGHT_DISTANCE = 0.6;    // m range
+const SHOCK_SIZE_START = 0.02;       // circle_02 shockwave
+const SHOCK_SIZE_END = 0.25;
+const SHOCK_FADE = 0.5;
+const SPARK_COUNT = 60;              // star_04
+const SPARK_LIFE = 0.8;
+const SPARK_SPEED_MIN = 0.4;         // m/s
+const SPARK_SPEED_MAX = 1.4;
+const SPARK_OUTWARD = 0.8;           // bias along the socket's outward normal
+const SPARK_DOWNWARD = 0.5;          // bias downward
+const SPARK_SIZE_MIN = 0.012;
+const SPARK_SIZE_MAX = 0.03;
+const SPARK_WHITE_MIX = 0.6;         // each spark is mixed up to this far toward white
+
 // --- Complete surge (all of COMPLETE_STONES fitted) ------------------------
 const SURGE_STONE_PULSE_TIME = 1.0;  // s: all stones pulse together, then settle to their steady glow
 const SURGE_STONE_PULSE_COUNT = 3;   // pulses within that time
@@ -762,9 +805,12 @@ function beginVfxFrame() {
   crawlSpritesUsed = 0;
   lineVertCount = 0;
   lineStripsUsed = 0;
+  burstLightLevel = 0;
 }
 
 function endVfxFrame() {
+  burstLight.intensity = burstLightLevel;
+  updateWhiteout();
   for (const name in batches) batches[name].upload();
   lineGeometry.setDrawRange(0, lineVertCount);
   lineMesh.visible = lineVertCount > 0;
@@ -798,8 +844,132 @@ function surgePulse() {
   return Math.abs(Math.sin(Math.PI * SURGE_STONE_PULSE_COUNT * u)) * (1 - u);
 }
 
+// White-out: a full-view quad drawn straight in clip space, so it covers each
+// eye exactly, like a quad on the camera but with no near-plane or FOV fitting.
+const whiteoutMaterial = new THREE.ShaderMaterial({
+  uniforms: { uColor: { value: new THREE.Color(WHITEOUT_COLOR) }, uOpacity: { value: 0 } },
+  vertexShader: /* glsl */ `void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+  fragmentShader: /* glsl */ `
+    uniform vec3 uColor;
+    uniform float uOpacity;
+    void main() {
+      gl_FragColor = vec4(uColor, uOpacity);
+      #include <colorspace_fragment>
+    }`,
+  transparent: true,
+  depthTest: false,
+  depthWrite: false,
+});
+const whiteoutMesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), whiteoutMaterial);
+whiteoutMesh.frustumCulled = false;
+whiteoutMesh.renderOrder = 1000;
+whiteoutMesh.visible = false;
+scene.add(whiteoutMesh);
+const whiteouts = []; // { start, hold }
+
+function triggerWhiteout(start, hold) {
+  if (WHITEOUT_ENABLED) whiteouts.push({ start, hold });
+}
+
+function updateWhiteout() {
+  let a = 0;
+  for (let i = whiteouts.length - 1; i >= 0; i--) {
+    const t = now - whiteouts[i].start;
+    const hold = whiteouts[i].hold;
+    if (t > hold + WHITEOUT_FADE) whiteouts.splice(i, 1);
+    else if (t >= 0) a = Math.max(a, t <= hold ? 1 : 1 - (t - hold) / WHITEOUT_FADE);
+  }
+  whiteoutMaterial.uniforms.uOpacity.value = a * WHITEOUT_OPACITY;
+  whiteoutMesh.visible = a > 0;
+}
+
+// One shared point light, in the scene from the start (intensity 0) so adding
+// it never recompiles the glove's shaders mid-burst. The strongest burst wins.
+const burstLight = new THREE.PointLight(0xffffff, 0, BURST_LIGHT_DISTANCE, 2);
+scene.add(burstLight);
+let burstLightLevel = 0;
+function offerBurstLight(pos, color, intensity) {
+  if (intensity <= burstLightLevel) return;
+  burstLightLevel = intensity;
+  burstLight.position.copy(pos);
+  burstLight.color.copy(color);
+}
+
+const clamp01 = (x) => Math.min(1, Math.max(0, x));
+const fadeOut = (t, dur) => clamp01(1 - t / dur);
+const easeOut = (u) => 1 - (1 - u) * (1 - u);
+const WHITE = new THREE.Color(1, 1, 1);
+const BURST_END = Math.max(FLARE_FADE, MAGIC_FADE, STREAK_FADE, RAYS_FADE, HALO_FADE, SHOCK_FADE, BURST_LIGHT_DECAY);
+const MAGIC_ROTATION = THREE.MathUtils.degToRad(MAGIC_ROTATION_DEG);
+const _bp = new THREE.Vector3();
+const _bq = new THREE.Quaternion();
+const _bn = new THREE.Vector3();
+const _bv = new THREE.Vector3();
+const _bc = new THREE.Color();
+
+class FitBurst {
+  constructor(stone) {
+    this.s = stone;
+    this.start = now;
+    this.sparked = false;
+    this.raysRot = Math.random() * Math.PI * 2;
+  }
+
+  update() {
+    const t = now - this.start - BURST_START;
+    if (t > BURST_END) return false;
+    if (t < 0 || !anchor.visible) return true; // nothing to anchor it to while the glove is lost
+    const s = this.s;
+    const tint = s.tint;
+    socketPose(s, _bp, _bq);
+
+    if (!this.sparked) {
+      this.sparked = true;
+      this.spawnSparks();
+    }
+
+    const grow = Math.min(1, t / FLARE_GROW);
+    // b. core flare: white-hot star, then the tinted magic ring at 15°.
+    const flare = FLARE_SIZE * grow;
+    sprite('star_09', _bp, flare, flare, 0, WHITE, fadeOut(t, FLARE_FADE) ** 2);
+    const magic = flare * MAGIC_SIZE_RATIO;
+    sprite('magic_05', _bp, magic, magic, MAGIC_ROTATION, tint, MAGIC_OPACITY * fadeOut(t, MAGIC_FADE));
+    // c. lens streak: horizontal on screen, lightly tinted.
+    _bc.copy(WHITE).lerp(tint, STREAK_TINT);
+    sprite('flare_01', _bp, STREAK_WIDTH * (0.4 + 0.6 * grow), STREAK_HEIGHT, 0, _bc, fadeOut(t, STREAK_FADE));
+    // d. light rays: grow, spin slowly and fade.
+    const rays = THREE.MathUtils.lerp(RAYS_SIZE_START, RAYS_SIZE_END, easeOut(clamp01(t / RAYS_FADE)));
+    sprite('scorch_01', _bp, rays, rays, this.raysRot + RAYS_SPIN * t, tint, RAYS_OPACITY * fadeOut(t, RAYS_FADE));
+    // e. halo and the light spike.
+    const halo = HALO_SIZE * (0.7 + 0.3 * grow);
+    sprite('circle_05', _bp, halo, halo, 0, tint, HALO_OPACITY * fadeOut(t, HALO_FADE));
+    offerBurstLight(_bp, tint, BURST_LIGHT_PEAK * fadeOut(t, BURST_LIGHT_DECAY) ** 2);
+    // f. shockwave ring.
+    const shock = THREE.MathUtils.lerp(SHOCK_SIZE_START, SHOCK_SIZE_END, easeOut(clamp01(t / SHOCK_FADE)));
+    sprite('circle_02', _bp, shock, shock, 0, tint, fadeOut(t, SHOCK_FADE));
+    return true;
+  }
+
+  // g. sparks: outward from the socket and downward, light gravity.
+  spawnSparks() {
+    _bn.copy(this.s.seatNormal).transformDirection(gauntlet.matrixWorld);
+    for (let i = 0; i < SPARK_COUNT; i++) {
+      _bv.randomDirection().addScaledVector(_bn, SPARK_OUTWARD);
+      _bv.y -= SPARK_DOWNWARD;
+      _bv.normalize().multiplyScalar(THREE.MathUtils.randFloat(SPARK_SPEED_MIN, SPARK_SPEED_MAX));
+      _bc.copy(this.s.tint).lerp(WHITE, Math.random() * SPARK_WHITE_MIX);
+      const life = SPARK_LIFE * THREE.MathUtils.randFloat(0.6, 1);
+      if (!spawnParticle(_bp, _bv, life, THREE.MathUtils.randFloat(SPARK_SIZE_MIN, SPARK_SIZE_MAX), _bc)) break;
+    }
+  }
+}
+
 function playFitBurst(stoneName) {
-  if (DEBUG) console.log(`[fit] ${stoneName} seated`);
+  const s = stoneByName(stoneName);
+  if (!s || !s.socket) return;
+  if (DEBUG) console.log(`[fit] ${stoneName} seated: burst`);
+  effects.push(new FitBurst(s));
+  triggerWhiteout(now + BURST_START, WHITEOUT_HOLD);
 }
 
 function playCompleteSurge() {
@@ -810,6 +980,7 @@ function playCompleteSurge() {
 
 function stopAllEffects() {
   effects.length = 0;
+  whiteouts.length = 0;
   P.n = 0;
   surgePulseStart = -Infinity;
 }
