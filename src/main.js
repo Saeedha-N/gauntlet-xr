@@ -101,7 +101,62 @@ const SPARK_SIZE_MIN = 0.012;
 const SPARK_SIZE_MAX = 0.03;
 const SPARK_WHITE_MIX = 0.6;         // each spark is mixed up to this far toward white
 
+// --- Arc crawl (part h of the fit burst; also the complete surge) ----------
+const CRAWL_START = 0.1;             // s after seating
+const CRAWL_END = 1.5;
+const CRAWL_FADE_OUT = 0.5;          // s: everything thins out and fades over the last part
+const FOREARM_LENGTH = 0.25;         // m: forearm line from the wrist joint, pointing away from the fingers
+const FOREARM_SURFACE_OFFSET = 0.075; // m toward the back of the hand, so forearm effects sit on the cuff/arm, not inside it
+const FOREARM_LATERAL_SPREAD = 0.025; // m sideways scatter about that line
+const SURFACE_SAMPLES = 600;         // glove-surface points sampled once for the crawl effects
+const SURFACE_BACK_MIN = 0.3;        // keep points whose normal faces the back of the hand at least this much (dot)
+const SURFACE_LIFT = 0.004;          // m off the surface
+const CRACKLE_MIN = 4;               // spark_01..04 crackle billboards over the glove
+const CRACKLE_MAX = 6;
+const CRACKLE_SWAP_FRAMES_MIN = 2;   // swap texture, rotation and size every 2–3 frames
+const CRACKLE_SWAP_FRAMES_MAX = 3;
+const CRACKLE_SIZE_MIN = 0.035;
+const CRACKLE_SIZE_MAX = 0.08;
+const CRACKLE_OPACITY = 0.9;
+const CRACKLE_HOP_CHANCE = 0.35;     // chance per swap to jump to a new spot on the glove
+const BOLT_COUNT = 2;                // spark_05/06 bolts running up the forearm
+const BOLT_LENGTH_MIN = 0.06;
+const BOLT_LENGTH_MAX = 0.11;
+const BOLT_WIDTH = 0.035;
+const BOLT_SPEED_MIN = 0.35;         // m/s, wrist toward elbow
+const BOLT_SPEED_MAX = 0.7;
+const BOLT_ON_CHANCE = 0.6;          // per-frame flicker
+const BOLT_OPACITY = 0.9;
+const GLINT_RATE = 30;               // star_01 glints spawned per second
+const GLINT_SLOTS = 10;              // glints alive at once per crawl (× density)
+const GLINT_LIFE_MIN = 0.1;
+const GLINT_LIFE_MAX = 0.2;
+const GLINT_SIZE_MIN = 0.012;
+const GLINT_SIZE_MAX = 0.028;
+const GLINT_VIOLET = '#B07CFF';
+const GLINT_VIOLET_CHANCE = 0.25;    // the rest are white
+const DUST_COUNT = 4;                // scorch_03 energy dust drifting along the forearm
+const DUST_SIZE_MIN = 0.04;
+const DUST_SIZE_MAX = 0.08;
+const DUST_OPACITY = 0.2;
+const DUST_SPEED = 0.05;             // m/s
+const DUST_SPIN = 1.0;               // rad/s
+const ARC_MIN = 6;                   // jagged line strips from the socket over the glove
+const ARC_MAX = 10;
+const ARC_REACH_START = 0.04;        // m: arcs first end this close to the socket…
+const ARC_REACH_END = 0.16;          // …and spread out to this far…
+const ARC_SPREAD_TIME = 0.5;         // …over this many seconds
+const ARC_RETARGET_MIN = 0.06;       // s between new end points for each arc
+const ARC_RETARGET_MAX = 0.16;
+const ARC_JITTER = 0.012;            // m: random midpoint offset, regenerated every frame
+const ARC_BULGE = 0.25;              // arc height off the surface, × its length
+const ARC_INTENSITY = 1.6;           // line brightness
+const ARC_FLICKER = 0.4;             // random brightness drop per frame, 0..1
+
 // --- Complete surge (all of COMPLETE_STONES fitted) ------------------------
+const SURGE_DURATION = 3.0;          // s of arc crawl in all five tints
+const SURGE_DENSITY = 2;             // × crawl sprites, bolts and arcs (still within the caps)
+const SURGE_WHITEOUT_HOLD = 0.12;
 const SURGE_STONE_PULSE_TIME = 1.0;  // s: all stones pulse together, then settle to their steady glow
 const SURGE_STONE_PULSE_COUNT = 3;   // pulses within that time
 const SURGE_STONE_PULSE_PEAK = 4.0;  // × base emissive intensity at the top of a pulse
@@ -797,6 +852,7 @@ function setUpVfx() {
   for (const name of VFX_TEXTURE_NAMES) {
     batches[name] = new SpriteBatch(textures[name], name === SPARK_TEXTURE ? MAX_PARTICLES + 16 : SPRITE_BATCH_CAPACITY);
   }
+  sampleGloveSurface();
   vfxReady = true;
 }
 
@@ -964,18 +1020,245 @@ class FitBurst {
   }
 }
 
+// --- Arc crawl -------------------------------------------------------------
+// Glove-surface points (glove frame), sampled once from Gauntlet_Body's
+// vertices on the back-of-hand side, where the wearer sees them.
+const surf = { n: 0, pos: new Float32Array(SURFACE_SAMPLES * 3), nrm: new Float32Array(SURFACE_SAMPLES * 3) };
+
+function sampleGloveSurface() {
+  let mesh = null;
+  gauntlet.getObjectByName('Gauntlet_Body')?.traverse((o) => { if (o.isMesh && !mesh) mesh = o; });
+  const p = new THREE.Vector3();
+  const n = new THREE.Vector3();
+  if (mesh && mesh.geometry.attributes.normal) {
+    gauntlet.updateMatrixWorld(true);
+    const toGlove = gauntlet.matrixWorld.clone().invert().multiply(mesh.matrixWorld);
+    const normalToGlove = new THREE.Matrix3().getNormalMatrix(toGlove);
+    const posA = mesh.geometry.attributes.position;
+    const nrmA = mesh.geometry.attributes.normal;
+    for (let tries = 0; surf.n < SURFACE_SAMPLES && tries < SURFACE_SAMPLES * 100; tries++) {
+      const i = Math.floor(Math.random() * posA.count);
+      n.fromBufferAttribute(nrmA, i).applyMatrix3(normalToGlove).normalize();
+      if (-n.z < SURFACE_BACK_MIN) continue; // glove −Z is the back of the hand
+      p.fromBufferAttribute(posA, i).applyMatrix4(toGlove).addScaledVector(n, SURFACE_LIFT);
+      p.toArray(surf.pos, surf.n * 3);
+      n.toArray(surf.nrm, surf.n * 3);
+      surf.n++;
+    }
+  }
+  if (!surf.n) {
+    // No body mesh: crawl over the sockets instead.
+    console.warn('Gauntlet_Body not found: the arc crawl uses the socket positions only.');
+    for (const s of stones) {
+      if (!s.socketLocal || surf.n >= SURFACE_SAMPLES) continue;
+      s.socketLocal.toArray(surf.pos, surf.n * 3);
+      s.seatNormal.toArray(surf.nrm, surf.n * 3);
+      surf.n++;
+    }
+  }
+}
+
+const randomSurfaceIndex = () => Math.floor(Math.random() * surf.n);
+
+// A random surface point no farther than `reach` from `local` (glove frame), or the nearest of a few tries.
+function surfaceIndexNear(local, reach) {
+  let best = 0;
+  let bestD = Infinity;
+  for (let k = 0; k < 24; k++) {
+    const i = randomSurfaceIndex();
+    const dx = surf.pos[i * 3] - local.x, dy = surf.pos[i * 3 + 1] - local.y, dz = surf.pos[i * 3 + 2] - local.z;
+    const d = dx * dx + dy * dy + dz * dz;
+    if (d <= reach * reach) return i;
+    if (d < bestD) { bestD = d; best = i; }
+  }
+  return best;
+}
+
+function surfacePoint(i, out, outNormal) {
+  out.fromArray(surf.pos, i * 3).applyMatrix4(gauntlet.matrixWorld);
+  if (outNormal) outNormal.fromArray(surf.nrm, i * 3).transformDirection(gauntlet.matrixWorld);
+  return out;
+}
+
+// Point u meters along the forearm line (glove −Y from the wrist joint), raised
+// onto the back of the arm and offset sideways by `lateral`.
+function forearmPoint(u, lateral, out) {
+  return out.set(lateral, -u, -FOREARM_SURFACE_OFFSET).applyMatrix4(gauntlet.matrixWorld);
+}
+
+const CRACKLE_TEXTURES = ['spark_01', 'spark_02', 'spark_03', 'spark_04'];
+const BOLT_TEXTURES = ['spark_05', 'spark_06'];
+const GLINT_VIOLET_COLOR = new THREE.Color(GLINT_VIOLET);
+const arcPoints = new Float32Array((ARC_SEGMENTS + 1) * 3);
+const pick = (list) => list[Math.floor(Math.random() * list.length)];
+const randInt = (a, b) => a + Math.floor(Math.random() * (b - a + 1));
+const _cp = new THREE.Vector3();
+const _cn = new THREE.Vector3();
+const _ca = new THREE.Vector3();
+const _cb = new THREE.Vector3();
+const _cm = new THREE.Vector3();
+const _ar = new THREE.Vector3();
+
+class ArcCrawl {
+  // sources: fitted stones the arcs start from; tints: colors to pick from;
+  // density: multiplies every count (the caps still apply).
+  constructor({ start, duration, sources, tints, density }) {
+    this.start = start;
+    this.duration = duration;
+    this.sources = sources;
+    this.tints = tints;
+    this.crackles = Array.from({ length: Math.round(randInt(CRACKLE_MIN, CRACKLE_MAX) * density) }, () => ({
+      pt: randomSurfaceIndex(), tex: 0, rot: 0, size: 0, frames: 0, tint: pick(tints),
+    }));
+    this.bolts = Array.from({ length: Math.round(BOLT_COUNT * density) }, () => this.newBolt({}, Math.random() * FOREARM_LENGTH));
+    this.glints = Array.from({ length: Math.round(GLINT_SLOTS * density) }, () => ({
+      life: 0, age: 0, onGlove: true, pt: 0, u: 0, lat: 0, size: 0, rot: 0, color: WHITE,
+    }));
+    this.glintRate = GLINT_RATE * density;
+    this.glintAcc = 0;
+    this.dust = Array.from({ length: Math.round(DUST_COUNT * density) }, () => ({
+      u: Math.random() * FOREARM_LENGTH,
+      lat: (Math.random() * 2 - 1) * FOREARM_LATERAL_SPREAD,
+      size: THREE.MathUtils.randFloat(DUST_SIZE_MIN, DUST_SIZE_MAX),
+      rot: Math.random() * Math.PI * 2,
+      spin: (Math.random() < 0.5 ? -1 : 1) * DUST_SPIN,
+      tint: pick(tints),
+    }));
+    this.arcs = Array.from({ length: Math.min(MAX_LINE_STRIPS, Math.round(randInt(ARC_MIN, ARC_MAX) * density)) }, () => ({
+      src: pick(sources), end: 0, retargetAt: -1, tint: pick(tints),
+    }));
+  }
+
+  newBolt(b, u = 0) {
+    b.u = u;
+    b.speed = THREE.MathUtils.randFloat(BOLT_SPEED_MIN, BOLT_SPEED_MAX);
+    b.len = THREE.MathUtils.randFloat(BOLT_LENGTH_MIN, BOLT_LENGTH_MAX);
+    b.lat = (Math.random() * 2 - 1) * FOREARM_LATERAL_SPREAD;
+    b.tint = pick(this.tints);
+    return b;
+  }
+
+  update() {
+    const t = now - this.start;
+    if (t > this.duration) return false;
+    if (t < 0 || !anchor.visible || !surf.n) return true;
+    const fade = clamp01((this.duration - t) / CRAWL_FADE_OUT); // thins out and fades at the end
+    const live = (list) => Math.ceil(list.length * fade);
+    _ca.set(0, -1, 0).transformDirection(gauntlet.matrixWorld); // forearm direction, world
+
+    // Electric crackle over the glove.
+    for (let i = 0, n = live(this.crackles); i < n; i++) {
+      const c = this.crackles[i];
+      if (--c.frames <= 0) {
+        c.frames = randInt(CRACKLE_SWAP_FRAMES_MIN, CRACKLE_SWAP_FRAMES_MAX);
+        c.tex = (c.tex + randInt(1, CRACKLE_TEXTURES.length - 1)) % CRACKLE_TEXTURES.length;
+        c.rot = Math.random() * Math.PI * 2;
+        c.size = THREE.MathUtils.randFloat(CRACKLE_SIZE_MIN, CRACKLE_SIZE_MAX);
+        if (Math.random() < CRACKLE_HOP_CHANCE) c.pt = randomSurfaceIndex();
+      }
+      crawlSprite(CRACKLE_TEXTURES[c.tex], surfacePoint(c.pt, _cp), c.size, c.size, c.rot, c.tint, CRACKLE_OPACITY * fade);
+    }
+
+    // Bolts running from the wrist toward the elbow, flickering. The bolt
+    // textures run vertically, so rotate them a quarter turn onto the arm.
+    for (let i = 0, n = live(this.bolts); i < n; i++) {
+      const b = this.bolts[i];
+      b.u += b.speed * dt;
+      if (b.u - b.len / 2 > FOREARM_LENGTH) this.newBolt(b, 0);
+      if (Math.random() > BOLT_ON_CHANCE) continue;
+      forearmPoint(Math.min(b.u, FOREARM_LENGTH), b.lat, _cp);
+      const rot = Math.random() < 0.5 ? -Math.PI / 2 : Math.PI / 2;
+      crawlSprite(pick(BOLT_TEXTURES), _cp, BOLT_WIDTH, b.len, rot, b.tint, BOLT_OPACITY * fade, _ca);
+    }
+
+    // Energy dust drifting along the forearm.
+    for (let i = 0, n = live(this.dust); i < n; i++) {
+      const d = this.dust[i];
+      d.u = (d.u + DUST_SPEED * dt) % FOREARM_LENGTH;
+      d.rot += d.spin * dt;
+      crawlSprite('scorch_03', forearmPoint(d.u, d.lat, _cp), d.size, d.size, d.rot, d.tint, DUST_OPACITY * fade);
+    }
+
+    // Glints: short-lived white (sometimes violet) stars on the glove and forearm.
+    this.glintAcc += this.glintRate * fade * dt;
+    for (const g of this.glints) {
+      if (g.life > 0) {
+        g.age += dt;
+        if (g.age >= g.life) g.life = 0;
+      }
+      if (g.life === 0 && this.glintAcc >= 1) {
+        this.glintAcc -= 1;
+        g.life = THREE.MathUtils.randFloat(GLINT_LIFE_MIN, GLINT_LIFE_MAX);
+        g.age = 0;
+        g.onGlove = Math.random() < 0.5;
+        g.pt = randomSurfaceIndex();
+        g.u = Math.random() * FOREARM_LENGTH;
+        g.lat = (Math.random() * 2 - 1) * FOREARM_LATERAL_SPREAD;
+        g.size = THREE.MathUtils.randFloat(GLINT_SIZE_MIN, GLINT_SIZE_MAX);
+        g.rot = Math.random() * Math.PI * 2;
+        g.color = Math.random() < GLINT_VIOLET_CHANCE ? GLINT_VIOLET_COLOR : WHITE;
+      }
+      if (g.life === 0) continue;
+      if (g.onGlove) surfacePoint(g.pt, _cp);
+      else forearmPoint(g.u, g.lat, _cp);
+      crawlSprite('star_01', _cp, g.size, g.size, g.rot, g.color, Math.sin(Math.PI * g.age / g.life) * fade);
+    }
+    this.glintAcc = Math.min(this.glintAcc, 1);
+
+    // Procedural arcs from the socket over the glove, new midpoints every frame.
+    const reach = THREE.MathUtils.lerp(ARC_REACH_START, ARC_REACH_END, clamp01(t / ARC_SPREAD_TIME));
+    for (let i = 0, n = live(this.arcs); i < n; i++) {
+      const a = this.arcs[i];
+      if (now >= a.retargetAt) {
+        a.retargetAt = now + THREE.MathUtils.randFloat(ARC_RETARGET_MIN, ARC_RETARGET_MAX);
+        a.end = surfaceIndexNear(a.src.socketLocal, reach);
+      }
+      this.buildArc(a.src, a.end);
+      const intensity = ARC_INTENSITY * fade * (1 - ARC_FLICKER * Math.random());
+      if (!lineStrip(arcPoints, a.tint, intensity)) break;
+    }
+    return true;
+  }
+
+  buildArc(src, endIndex) {
+    socketPose(src, _cb, _bq);
+    _cn.copy(src.seatNormal).transformDirection(gauntlet.matrixWorld);
+    _cb.addScaledVector(_cn, SURFACE_LIFT);
+    surfacePoint(endIndex, _cm, _ar);
+    _cn.add(_ar).normalize(); // bulge direction: between the two surface normals
+    const len = _cb.distanceTo(_cm);
+    for (let k = 0; k <= ARC_SEGMENTS; k++) {
+      const u = k / ARC_SEGMENTS;
+      const w = Math.sin(Math.PI * u);
+      _cp.lerpVectors(_cb, _cm, u).addScaledVector(_cn, len * ARC_BULGE * w);
+      if (k > 0 && k < ARC_SEGMENTS) _cp.add(_ar.randomDirection().multiplyScalar(ARC_JITTER * Math.random()));
+      _cp.toArray(arcPoints, k * 3);
+    }
+  }
+}
+
 function playFitBurst(stoneName) {
   const s = stoneByName(stoneName);
   if (!s || !s.socket) return;
   if (DEBUG) console.log(`[fit] ${stoneName} seated: burst`);
   effects.push(new FitBurst(s));
+  effects.push(new ArcCrawl({
+    start: now + CRAWL_START, duration: CRAWL_END - CRAWL_START, sources: [s], tints: [s.tint], density: 1,
+  }));
   triggerWhiteout(now + BURST_START, WHITEOUT_HOLD);
 }
 
 function playCompleteSurge() {
   gauntletComplete = true;
-  surgePulseStart = now;
   if (DEBUG) console.log('[fit] complete surge');
+  const five = COMPLETE_STONES.map(stoneByName).filter((s) => s && s.fitted);
+  if (five.length) {
+    effects.push(new ArcCrawl({
+      start: now, duration: SURGE_DURATION, sources: five, tints: five.map((s) => s.tint), density: SURGE_DENSITY,
+    }));
+  }
+  triggerWhiteout(now, SURGE_WHITEOUT_HOLD);
+  surgePulseStart = now;
 }
 
 function stopAllEffects() {
