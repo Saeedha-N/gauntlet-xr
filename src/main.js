@@ -36,6 +36,20 @@ const VFX_TEXTURE_NAMES = [
 const AUDIO_NAMES = ['charge', 'stone_click', 'impact_boom', 'crackle', 'hum_loop', 'complete_surge'];
 const AUDIO_DECODE_SAMPLE_RATE = 48000; // Hz; the decoded buffers play in any AudioContext
 
+// --- VFX renderer: budgets and drawing -------------------------------------
+// All effect sprites are drawn as one instanced quad per texture (additive,
+// depthWrite off, billboarded); arcs as one LineSegments. No post-processing.
+const MAX_PARTICLES = 200;           // sparks alive at once
+const MAX_LINE_STRIPS = 24;          // procedural arc strips per frame
+const MAX_CRAWL_SPRITES = 40;        // arc-crawl sprites (crackle, bolts, glints, dust) per frame
+const SPRITE_BATCH_CAPACITY = 64;    // instances per texture per frame (the spark texture gets MAX_PARTICLES)
+const SPRITE_CAMERA_PULL = 0.02;     // m: sprites drawn this much nearer the eye, so the glove surface doesn't cut them
+const ARC_SEGMENTS = 8;              // segments per arc strip
+const SPARK_TEXTURE = 'star_04';
+const SPARK_GRAVITY = 1.5;           // m/s² ("light gravity")
+const SPARK_DRAG = 2.0;              // 1/s velocity damping
+const XR_FOVEATION = 1;              // 0..1 fixed foveated rendering (cheaper overdraw at the edges on Quest)
+
 const button = document.getElementById('enter-ar');
 const statusEl = document.getElementById('status');
 const setStatus = (msg) => { statusEl.textContent = msg; };
@@ -45,6 +59,7 @@ const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
 renderer.setPixelRatio(window.devicePixelRatio);
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.xr.enabled = true;
+renderer.xr.setFoveation(XR_FOVEATION);
 document.body.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
@@ -159,11 +174,13 @@ function onAssetsReady() {
     for (const e of loadLog) console.log(`[assets] ${e.kind} ${e.name}: ${e.source}`);
   }
   if (fallbacks.length) console.warn(`[assets] using fallbacks for: ${fallbacks.join(', ')}`);
+  setUpVfx();
 }
 
 preload().then(
   async () => {
     onAssetsReady();
+    await precompileVfx();
     await checkSupport();
   },
   (err) => {
@@ -297,6 +314,256 @@ function applyHighlight(s, on) {
   for (const m of s.mats) m.material.emissiveIntensity = m.base * (on ? HOVER_EMISSIVE_BOOST : 1);
 }
 
+// --- Additive sprite renderer ----------------------------------------------
+// Immediate mode: every frame the effects push the sprites they want into one
+// batch per texture, and each batch is drawn as a single instanced quad. The
+// instance buffers are sized once, so nothing is allocated per frame or per
+// effect. A sprite either billboards with a free rotation, or (with `axis`)
+// stretches its width along a world direction while still facing the eye.
+const SPRITE_VERT = /* glsl */ `
+  attribute vec3 iPos;
+  attribute vec4 iSizeRot;   // width, height, rotation (rad), opacity
+  attribute vec3 iColor;
+  attribute vec3 iAxis;      // zero: free billboard; else width runs along this world direction
+  uniform float uPull;
+  varying vec2 vUv;
+  varying vec4 vColor;
+  void main() {
+    vUv = uv;
+    vColor = vec4(iColor, iSizeRot.w);
+    vec4 mv = viewMatrix * vec4(iPos, 1.0);
+    float d = length(mv.xyz);
+    mv.xyz -= mv.xyz / max(d, 1e-4) * min(uPull, d * 0.5);
+    float c = cos(iSizeRot.z), s = sin(iSizeRot.z);
+    vec2 xd = vec2(c, s);
+    if (dot(iAxis, iAxis) > 0.0) {
+      vec2 a = (viewMatrix * vec4(iAxis, 0.0)).xy;
+      if (dot(a, a) > 1e-10) {
+        a = normalize(a);
+        xd = vec2(a.x * c - a.y * s, a.x * s + a.y * c);
+      }
+    }
+    vec2 yd = vec2(-xd.y, xd.x);
+    mv.xy += xd * (position.x * iSizeRot.x) + yd * (position.y * iSizeRot.y);
+    gl_Position = projectionMatrix * mv;
+  }`;
+const SPRITE_FRAG = /* glsl */ `
+  uniform sampler2D uMap;
+  varying vec2 vUv;
+  varying vec4 vColor;
+  void main() {
+    vec4 t = texture2D(uMap, vUv);
+    gl_FragColor = vec4(vColor.rgb * t.rgb, t.a * vColor.a);
+    #include <colorspace_fragment>
+  }`;
+
+const spriteQuad = new THREE.PlaneGeometry(1, 1);
+const batches = {}; // texture name -> SpriteBatch
+const ZERO = new THREE.Vector3();
+
+class SpriteBatch {
+  constructor(texture, capacity) {
+    this.capacity = capacity;
+    this.count = 0;
+    this.pos = new Float32Array(capacity * 3);
+    this.sizeRot = new Float32Array(capacity * 4);
+    this.color = new Float32Array(capacity * 3);
+    this.axis = new Float32Array(capacity * 3);
+    const g = new THREE.InstancedBufferGeometry();
+    g.index = spriteQuad.index;
+    g.setAttribute('position', spriteQuad.getAttribute('position'));
+    g.setAttribute('uv', spriteQuad.getAttribute('uv'));
+    this.attrs = [['iPos', this.pos, 3], ['iSizeRot', this.sizeRot, 4], ['iColor', this.color, 3], ['iAxis', this.axis, 3]]
+      .map(([name, array, size]) => {
+        const a = new THREE.InstancedBufferAttribute(array, size);
+        a.setUsage(THREE.DynamicDrawUsage);
+        g.setAttribute(name, a);
+        return a;
+      });
+    g.instanceCount = 0;
+    this.geometry = g;
+    this.mesh = new THREE.Mesh(g, new THREE.ShaderMaterial({
+      uniforms: { uMap: { value: texture }, uPull: { value: SPRITE_CAMERA_PULL } },
+      vertexShader: SPRITE_VERT,
+      fragmentShader: SPRITE_FRAG,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }));
+    this.mesh.frustumCulled = false; // instances are placed in the shader
+    this.mesh.renderOrder = 10;
+    this.mesh.visible = false;
+    scene.add(this.mesh);
+  }
+
+  // p: world position; w, h: meters; rot: radians; color: THREE.Color (linear); opacity 0..1.
+  add(p, w, h, rot, color, opacity, axis = ZERO) {
+    if (this.count >= this.capacity || opacity <= 0.003 || w <= 0 || h <= 0) return false;
+    const i = this.count++;
+    this.pos[i * 3] = p.x; this.pos[i * 3 + 1] = p.y; this.pos[i * 3 + 2] = p.z;
+    this.sizeRot[i * 4] = w; this.sizeRot[i * 4 + 1] = h; this.sizeRot[i * 4 + 2] = rot; this.sizeRot[i * 4 + 3] = Math.min(opacity, 1);
+    this.color[i * 3] = color.r; this.color[i * 3 + 1] = color.g; this.color[i * 3 + 2] = color.b;
+    this.axis[i * 3] = axis.x; this.axis[i * 3 + 1] = axis.y; this.axis[i * 3 + 2] = axis.z;
+    return true;
+  }
+
+  upload() {
+    this.geometry.instanceCount = this.count;
+    this.mesh.visible = this.count > 0;
+    if (!this.count) return;
+    for (const a of this.attrs) {
+      a.clearUpdateRanges();
+      a.addUpdateRange(0, this.count * a.itemSize);
+      a.needsUpdate = true;
+    }
+  }
+}
+
+function sprite(name, p, w, h, rot, color, opacity, axis) {
+  return batches[name].add(p, w, h, rot, color, opacity, axis);
+}
+
+// Arc-crawl sprites share one budget across all effects each frame.
+let crawlSpritesUsed = 0;
+function crawlSprite(name, p, w, h, rot, color, opacity, axis) {
+  if (crawlSpritesUsed >= MAX_CRAWL_SPRITES) return false;
+  if (sprite(name, p, w, h, rot, color, opacity, axis)) crawlSpritesUsed++;
+  return true;
+}
+
+// --- Arc lines -------------------------------------------------------------
+// Every strip of every effect goes into one LineSegments with vertex colors.
+// Colors are pre-multiplied by intensity, which is how additive lines fade.
+const LINE_VERTS = MAX_LINE_STRIPS * ARC_SEGMENTS * 2;
+const linePositions = new Float32Array(LINE_VERTS * 3);
+const lineColors = new Float32Array(LINE_VERTS * 3);
+const lineGeometry = new THREE.BufferGeometry();
+const linePosAttr = new THREE.BufferAttribute(linePositions, 3).setUsage(THREE.DynamicDrawUsage);
+const lineColAttr = new THREE.BufferAttribute(lineColors, 3).setUsage(THREE.DynamicDrawUsage);
+lineGeometry.setAttribute('position', linePosAttr);
+lineGeometry.setAttribute('color', lineColAttr);
+lineGeometry.setDrawRange(0, 0);
+const lineMesh = new THREE.LineSegments(lineGeometry, new THREE.LineBasicMaterial({
+  vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+}));
+lineMesh.frustumCulled = false;
+lineMesh.renderOrder = 11;
+scene.add(lineMesh);
+let lineVertCount = 0;
+let lineStripsUsed = 0;
+
+// pts: Float32Array holding ARC_SEGMENTS + 1 points (xyz). Returns false once the cap is hit.
+function lineStrip(pts, color, intensity) {
+  if (lineStripsUsed >= MAX_LINE_STRIPS) return false;
+  lineStripsUsed++;
+  const r = color.r * intensity, g = color.g * intensity, b = color.b * intensity;
+  for (let k = 0; k < ARC_SEGMENTS; k++) {
+    for (let e = 0; e < 2; e++) {
+      const src = (k + e) * 3;
+      const dst = lineVertCount * 3;
+      linePositions[dst] = pts[src]; linePositions[dst + 1] = pts[src + 1]; linePositions[dst + 2] = pts[src + 2];
+      lineColors[dst] = r; lineColors[dst + 1] = g; lineColors[dst + 2] = b;
+      lineVertCount++;
+    }
+  }
+  return true;
+}
+
+// --- Spark particles -------------------------------------------------------
+// A fixed pool in flat arrays; dead particles are swap-removed.
+const P = {
+  n: 0,
+  pos: new Float32Array(MAX_PARTICLES * 3),
+  vel: new Float32Array(MAX_PARTICLES * 3),
+  col: new Float32Array(MAX_PARTICLES * 3),
+  age: new Float32Array(MAX_PARTICLES),
+  life: new Float32Array(MAX_PARTICLES),
+  size: new Float32Array(MAX_PARTICLES),
+  rot: new Float32Array(MAX_PARTICLES),
+};
+
+function spawnParticle(p, v, life, size, color) {
+  if (P.n >= MAX_PARTICLES) return false;
+  const i = P.n++;
+  P.pos[i * 3] = p.x; P.pos[i * 3 + 1] = p.y; P.pos[i * 3 + 2] = p.z;
+  P.vel[i * 3] = v.x; P.vel[i * 3 + 1] = v.y; P.vel[i * 3 + 2] = v.z;
+  P.col[i * 3] = color.r; P.col[i * 3 + 1] = color.g; P.col[i * 3 + 2] = color.b;
+  P.age[i] = 0;
+  P.life[i] = life;
+  P.size[i] = size;
+  P.rot[i] = Math.random() * Math.PI * 2;
+  return true;
+}
+
+function killParticle(i) {
+  const j = --P.n;
+  if (i === j) return;
+  for (let k = 0; k < 3; k++) {
+    P.pos[i * 3 + k] = P.pos[j * 3 + k];
+    P.vel[i * 3 + k] = P.vel[j * 3 + k];
+    P.col[i * 3 + k] = P.col[j * 3 + k];
+  }
+  P.age[i] = P.age[j]; P.life[i] = P.life[j]; P.size[i] = P.size[j]; P.rot[i] = P.rot[j];
+}
+
+const _pp = new THREE.Vector3();
+const _pc = new THREE.Color();
+function updateParticles(dt, gravity, drag) {
+  const damp = Math.max(0, 1 - drag * dt);
+  for (let i = P.n - 1; i >= 0; i--) {
+    P.age[i] += dt;
+    if (P.age[i] >= P.life[i]) { killParticle(i); continue; }
+    P.vel[i * 3] *= damp;
+    P.vel[i * 3 + 1] = P.vel[i * 3 + 1] * damp - gravity * dt;
+    P.vel[i * 3 + 2] *= damp;
+    for (let k = 0; k < 3; k++) P.pos[i * 3 + k] += P.vel[i * 3 + k] * dt;
+    const u = P.age[i] / P.life[i];
+    _pp.fromArray(P.pos, i * 3);
+    _pc.fromArray(P.col, i * 3);
+    const size = P.size[i] * (1 - 0.5 * u);
+    sprite(SPARK_TEXTURE, _pp, size, size, P.rot[i], _pc, 1 - u);
+  }
+}
+
+function setUpVfx() {
+  for (const name of VFX_TEXTURE_NAMES) {
+    batches[name] = new SpriteBatch(textures[name], name === SPARK_TEXTURE ? MAX_PARTICLES + 16 : SPRITE_BATCH_CAPACITY);
+  }
+  vfxReady = true;
+}
+
+function beginVfxFrame() {
+  for (const name in batches) batches[name].count = 0;
+  crawlSpritesUsed = 0;
+  lineVertCount = 0;
+  lineStripsUsed = 0;
+}
+
+function endVfxFrame() {
+  for (const name in batches) batches[name].upload();
+  lineGeometry.setDrawRange(0, lineVertCount);
+  lineMesh.visible = lineVertCount > 0;
+  if (lineVertCount) {
+    for (const a of [linePosAttr, lineColAttr]) {
+      a.clearUpdateRanges();
+      a.addUpdateRange(0, lineVertCount * 3);
+      a.needsUpdate = true;
+    }
+  }
+}
+
+// Compile every effect shader before entering XR, so the first burst doesn't hitch.
+async function precompileVfx() {
+  const hidden = [];
+  scene.traverse((o) => { if (!o.visible) { hidden.push(o); o.visible = true; } });
+  try {
+    await renderer.compileAsync(scene, camera);
+  } catch (err) {
+    console.warn('Shader precompile failed (effects will compile on first use):', err);
+  }
+  for (const o of hidden) o.visible = false;
+}
+
 // --- Hand tracking ---------------------------------------------------------
 // three.js only draws hand meshes if you attach an XRHandModelFactory model to
 // renderer.xr.getHand(i). We don't, and hide the hand groups just in case.
@@ -356,7 +623,15 @@ const previewQuat = new THREE.Quaternion();
 const ONE = new THREE.Vector3(1, 1, 1);
 const PREVIEW_POS = new THREE.Vector3(0, -0.05, 0);
 
+let now = 0;   // seconds, from the animation loop clock
+let dt = 0;    // seconds since the previous frame, clamped
+let vfxReady = false;
+
 renderer.setAnimationLoop((time, frame) => {
+  const t = time / 1000;
+  dt = now ? Math.min(t - now, 0.1) : 0;
+  now = t;
+
   if (frame) {
     const refSpace = renderer.xr.getReferenceSpace();
     const hand = findHand(frame.session, 'left');
@@ -379,6 +654,15 @@ renderer.setAnimationLoop((time, frame) => {
     anchor.matrix.copy(previewMatrix.compose(PREVIEW_POS, previewQuat, ONE));
     anchor.matrixWorldNeedsUpdate = true;
     anchor.visible = true;
+  }
+  // Effects read socket and glove positions, so bring the glove's world
+  // matrices up to date with this frame's wrist pose first.
+  anchor.updateMatrixWorld(true);
+
+  if (vfxReady) {
+    beginVfxFrame();
+    updateParticles(dt, SPARK_GRAVITY, SPARK_DRAG);
+    endVfxFrame();
   }
   renderer.render(scene, camera);
 });
