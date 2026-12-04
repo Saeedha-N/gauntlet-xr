@@ -135,15 +135,40 @@ export const DUST_SPEED = 0.05;             // m/s
 export const DUST_SPIN = 1.0;               // rad/s
 export const ARC_MIN = 6;                   // jagged line strips from the socket over the glove
 export const ARC_MAX = 10;
-export const ARC_REACH_START = 0.04;        // m: arcs first end this close to the socket…
-export const ARC_REACH_END = 0.16;          // …and spread out to this far…
-export const ARC_SPREAD_TIME = 0.5;         // …over this many seconds
+export const ARC_REACH_START = 0.06;        // m: arcs first end this close to the socket…
+export const ARC_REACH_END = 0.2;           // …and spread out to this far…
+export const ARC_SPREAD_TIME = 0.3;         // …over this many seconds
 export const ARC_RETARGET_MIN = 0.06;       // s between new end points for each arc
 export const ARC_RETARGET_MAX = 0.16;
 export const ARC_JITTER = 0.012;            // m: random midpoint offset, regenerated every frame
 export const ARC_BULGE = 0.25;              // arc height off the surface, × its length
-export const ARC_INTENSITY = 1.6;           // line brightness
+export const ARC_INTENSITY = 2.0;           // ribbon brightness (core and glow)
 export const ARC_FLICKER = 0.4;             // random brightness drop per frame, 0..1
+export const ARC_WIDTH = 0.009;             // m: ribbon width of the crawl arcs (glow edge to edge)
+export const ARC_CORE = 0.35;               // white-hot core, as a fraction of the ribbon width
+export const ARC_CORE_WHITE = 0.9;          // core brightness (white), × the arc's intensity
+export const ARC_FIT_BOOST = 1.5;           // fit crawl only: extra × brightness at its start…
+export const ARC_FIT_BOOST_TIME = 0.45;     // …fading to none over this many seconds
+
+// --- Lightning blast (the fit's mini explosion of bolts out of the socket) ---
+export const BLAST_BOLTS_MIN = 7;           // main bolts
+export const BLAST_BOLTS_MAX = 10;
+export const BLAST_DURATION = 0.45;         // s from BURST_START; brightest at once, then dies away
+export const BLAST_GROW_TIME = 0.06;        // s for the bolts to shoot out to full length
+export const BLAST_LENGTH_MIN = 0.08;       // m
+export const BLAST_LENGTH_MAX = 0.15;
+export const BLAST_OUTWARD = 0.9;           // bias away from the glove along the seat normal (0 = any direction)
+export const BLAST_JITTER = 0.18;           // jaggedness, × bolt length, re-rolled every frame
+export const BLAST_REDIRECT_MIN = 0.05;     // s before a bolt jumps to a new direction
+export const BLAST_REDIRECT_MAX = 0.1;
+export const BLAST_FORK_CHANCE = 0.7;       // chance a bolt has a side fork
+export const BLAST_FORK_LENGTH = 0.5;       // × the bolt's length
+export const BLAST_FORK_SPREAD = 1.2;       // how far a fork bends off its bolt
+export const BLAST_WIDTH = 0.011;           // m: ribbon width of a main bolt
+export const BLAST_FORK_WIDTH = 0.007;      // m: ribbon width of a fork
+export const BLAST_INTENSITY = 3.0;         // peak brightness
+export const BLAST_WHITE_MIX = 0.1;         // glow colour: stone tint mixed this much toward white (the core is white anyway)
+export const BLAST_FLICKER = 0.35;          // random brightness drop per frame, 0..1
 
 // --- Complete surge (all six stones fitted) -------------------------------
 export const SURGE_DURATION = 3.0;          // s of arc crawl in all six tints
@@ -219,13 +244,14 @@ export const AUDIO_DECODE_SAMPLE_RATE = 48000; // Hz; the decoded buffers play i
 
 // --- VFX renderer: budgets and drawing -------------------------------------
 // All effect sprites are drawn as one instanced quad per texture (additive,
-// depthWrite off, billboarded); arcs as one LineSegments. No post-processing.
+// depthWrite off, billboarded); arcs as one mesh of glowing ribbons. No post-processing.
 export const MAX_PARTICLES = 200;           // sparks alive at once
-export const MAX_LINE_STRIPS = 24;          // procedural arc strips per frame
+export const MAX_LINE_STRIPS = 64;          // arc and blast strips per frame (a fit uses up to ~30)
 export const MAX_CRAWL_SPRITES = 40;        // arc-crawl sprites (crackle, bolts, glints, dust) per frame
 export const SPRITE_BATCH_CAPACITY = 64;    // instances per texture per frame (the spark texture gets MAX_PARTICLES)
 export const SPRITE_CAMERA_PULL = 0.02;     // m: sprites drawn this much nearer the eye, so the glove surface doesn't cut them
 export const ARC_SEGMENTS = 8;              // segments per arc strip
+export const ARC_JOINT_OVERLAP = 0.5;       // round cap on each ribbon segment, × its width (0.5 = a full half-circle), so joints don't gap
 export const SPARK_TEXTURE = 'star_04';
 export const SPARK_GRAVITY = 1.5;           // m/s² ("light gravity")
 export const SPARK_DRAG = 2.0;              // 1/s velocity damping

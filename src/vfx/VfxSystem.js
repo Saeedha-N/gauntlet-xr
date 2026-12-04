@@ -1,6 +1,7 @@
 /**
  * @file Owns every visual effect: the sprite pool, arc lines, sparks, burst
- * light, white-out and the list of running effects (fit bursts, arc crawls).
+ * light, white-out and the list of running effects (fit bursts, lightning
+ * blasts, arc crawls).
  * Plays the fit burst on 'stone:fitted' and the complete surge on
  * 'gauntlet:complete'.
  *
@@ -8,7 +9,7 @@
  * No post-processing: bloom is faked with additive glow sprites.
  */
 import {
-  BURST_START, WHITEOUT_HOLD, CRAWL_START, CRAWL_END,
+  BURST_START, WHITEOUT_HOLD, CRAWL_START, CRAWL_END, ARC_FIT_BOOST,
 } from '../config/constants.js';
 import { debugLog } from '../utils/debug.js';
 import { ArcLines } from './ArcLines.js';
@@ -16,6 +17,7 @@ import { SparkParticles } from './SparkParticles.js';
 import { BurstLight } from './BurstLight.js';
 import { WhiteOut } from './WhiteOut.js';
 import { FitBurst } from './FitBurst.js';
+import { LightningBlast } from './LightningBlast.js';
 import { ArcCrawl } from './ArcCrawl.js';
 import { startCompleteSurge } from './CompleteSurge.js';
 
@@ -61,8 +63,9 @@ export class VfxSystem {
   }
 
   /**
-   * The full fit burst at a stone's socket: flare, rays, halo, shockwave and
-   * sparks now, the white-out at BURST_START and the arc crawl at CRAWL_START.
+   * The full fit burst at a stone's socket: flare, rays, halo, shockwave,
+   * sparks and the lightning blast, with the white-out, from BURST_START; then
+   * the arc crawl at CRAWL_START, extra bright at first.
    * @param {import('../gauntlet/Stone.js').Stone} stone  A stone that has just been seated.
    */
   playFitBurst(stone) {
@@ -70,8 +73,10 @@ export class VfxSystem {
     const now = this.deps.clock.now;
     debugLog(`[fit] ${stone.name} seated: burst`);
     this.addEffect(new FitBurst(stone, this.deps));
+    this.addEffect(new LightningBlast(stone, this.deps));
     this.addEffect(new ArcCrawl({
       start: now + CRAWL_START, duration: CRAWL_END - CRAWL_START, sources: [stone], tints: [stone.tint], density: 1,
+      boost: ARC_FIT_BOOST,
     }, this.deps));
     this.whiteOut.trigger(now + BURST_START, WHITEOUT_HOLD);
   }

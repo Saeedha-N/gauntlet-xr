@@ -4,8 +4,8 @@
  *
  * Layers: spark_01..04 crackle billboards that swap texture every 2–3 frames;
  * spark_05/06 bolts running from the wrist toward the elbow; star_01 glints;
- * scorch_03 energy dust; and jagged line-strip arcs from the socket(s) whose
- * midpoints are regenerated every frame. Everything thins out and fades over
+ * scorch_03 energy dust; and jagged glowing arcs (ArcLines ribbons) from the
+ * socket(s) whose midpoints are regenerated every frame. Everything thins out and fades over
  * the last CRAWL_FADE_OUT seconds. Sprites share the MAX_CRAWL_SPRITES budget.
  */
 import * as THREE from 'three';
@@ -17,9 +17,9 @@ import {
   GLINT_SIZE_MIN, GLINT_SIZE_MAX, GLINT_VIOLET, GLINT_VIOLET_CHANCE, DUST_COUNT, DUST_SIZE_MIN, DUST_SIZE_MAX,
   DUST_OPACITY, DUST_SPEED, DUST_SPIN, ARC_MIN, ARC_MAX, ARC_REACH_START, ARC_REACH_END, ARC_SPREAD_TIME,
   ARC_RETARGET_MIN, ARC_RETARGET_MAX, ARC_JITTER, ARC_BULGE, ARC_INTENSITY, ARC_FLICKER, ARC_SEGMENTS,
-  MAX_LINE_STRIPS,
+  MAX_LINE_STRIPS, ARC_FIT_BOOST_TIME,
 } from '../config/constants.js';
-import { clamp01, pick, randInt } from '../utils/math.js';
+import { clamp01, fadeOut, pick, randInt } from '../utils/math.js';
 
 const WHITE = new THREE.Color(1, 1, 1);
 const CRACKLE_TEXTURES = ['spark_01', 'spark_02', 'spark_03', 'spark_04'];
@@ -42,15 +42,17 @@ export class ArcCrawl {
    * @param {import('../gauntlet/Stone.js').Stone[]} options.sources  Fitted stones the arcs start from.
    * @param {THREE.Color[]} options.tints  Colours to pick from.
    * @param {number} options.density   Multiplies every count (the caps still apply).
+   * @param {number} [options.boost]   Extra × arc brightness at the start, fading over ARC_FIT_BOOST_TIME (the fit's punch).
    * @param {import('./FitBurst.js').VfxDeps} deps
    */
-  constructor({ start, duration, sources, tints, density }, deps) {
+  constructor({ start, duration, sources, tints, density, boost = 0 }, deps) {
     this.deps = deps;
     const surface = deps.gauntlet.surface;
     this.start = start;
     this.duration = duration;
     this.sources = sources;
     this.tints = tints;
+    this.boost = boost;
     this.crackles = Array.from({ length: Math.round(randInt(CRACKLE_MIN, CRACKLE_MAX) * density) }, () => ({
       pt: surface.randomIndex(), tex: 0, rot: 0, size: 0, frames: 0, tint: pick(tints),
     }));
@@ -160,6 +162,7 @@ export class ArcCrawl {
 
     // Procedural arcs from the socket over the glove, new midpoints every frame.
     const reach = THREE.MathUtils.lerp(ARC_REACH_START, ARC_REACH_END, clamp01(t / ARC_SPREAD_TIME));
+    const boost = 1 + this.boost * fadeOut(t, ARC_FIT_BOOST_TIME);
     for (let i = 0, n = live(this.arcs); i < n; i++) {
       const a = this.arcs[i];
       if (now >= a.retargetAt) {
@@ -167,7 +170,7 @@ export class ArcCrawl {
         a.end = surface.indexNear(a.src.socketLocal, reach);
       }
       this.buildArc(a.src, a.end);
-      const intensity = ARC_INTENSITY * fade * (1 - ARC_FLICKER * Math.random());
+      const intensity = ARC_INTENSITY * boost * fade * (1 - ARC_FLICKER * Math.random());
       if (!lines.strip(arcPoints, a.tint, intensity)) break;
     }
     return true;
