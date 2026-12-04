@@ -24,8 +24,8 @@ const ASSUMED_EYE_HEIGHT = 1.6;      // floor estimate below the head if 'local-
 const STONE_NAMES = ['Stone_Power', 'Stone_Space', 'Stone_Reality', 'Stone_Soul', 'Stone_Time', 'Stone_Mind'];
 
 // --- Stones: scale, charge-up, auto-fit ------------------------------------
-// Stone_X fits Socket_X. The glove also has a Power stone and socket: it fits
-// like the others, but only COMPLETE_STONES count towards the complete surge.
+// Stone_X fits Socket_X. All six stones behave the same way, and the complete
+// surge plays once every stone is fitted.
 const DISPLAY_SCALE_FREE = 2.8;      // × model scale for every stone not seated in the glove
 const FIT_SHRINK_DISTANCE = 0.30;    // m: a held stone shrinks (smoothstep 2.8 → 1.0) and charges up inside this distance of its socket
 const FIT_SNAP_DISTANCE = 0.05;      // m: inside this it leaves the pinch and seats itself
@@ -40,20 +40,21 @@ const GLOW_OPACITY = 0.35;
 const GLOW_PULSE_DEPTH = 0.3;        // ± fraction of GLOW_OPACITY
 const GLOW_PULSE_PERIOD = 2.6;       // s
 const GLOW_FADE_IN = 0.6;            // s after seating
-const COMPLETE_STONES = ['Stone_Space', 'Stone_Reality', 'Stone_Soul', 'Stone_Time', 'Stone_Mind'];
-const COMPLETE_SURGE_DELAY = 0.6;    // s after the last of COMPLETE_STONES starts its fit burst
+const COMPLETE_SURGE_DELAY = 0.6;    // s after the last stone starts its fit burst
 const STONE_TINTS = {
   Stone_Space: '#3A7BFF',
   Stone_Reality: '#FF2A2A',
   Stone_Soul: '#FF7A1A',
   Stone_Time: '#2BFF6A',
   Stone_Mind: '#FFD21A',
-  Stone_Power: '#8A3BFF',            // not in the five; matches the model's violet
+  Stone_Power: '#8A3BFF',            // the model's violet
 };
 
-// Desktop test: keys 1–5 fit these stones, key 0 resets. The stones wait in a
+// Desktop test: keys 1–6 fit these stones, key 0 resets. The stones wait in a
 // row above the spinning preview glove (meters, in the preview's world space).
-const DESKTOP_FIT_KEYS = { 1: 'Stone_Space', 2: 'Stone_Reality', 3: 'Stone_Soul', 4: 'Stone_Time', 5: 'Stone_Mind' };
+const DESKTOP_FIT_KEYS = {
+  1: 'Stone_Space', 2: 'Stone_Reality', 3: 'Stone_Soul', 4: 'Stone_Time', 5: 'Stone_Mind', 6: 'Stone_Power',
+};
 const DESKTOP_ROW_Y = 0.23;
 const DESKTOP_ROW_Z = -0.05;
 const DESKTOP_ROW_HALF_WIDTH = 0.3;
@@ -153,8 +154,8 @@ const ARC_BULGE = 0.25;              // arc height off the surface, × its lengt
 const ARC_INTENSITY = 1.6;           // line brightness
 const ARC_FLICKER = 0.4;             // random brightness drop per frame, 0..1
 
-// --- Complete surge (all of COMPLETE_STONES fitted) ------------------------
-const SURGE_DURATION = 3.0;          // s of arc crawl in all five tints
+// --- Complete surge (all six stones fitted) -------------------------------
+const SURGE_DURATION = 3.0;          // s of arc crawl in all six tints
 const SURGE_DENSITY = 2;             // × crawl sprites, bolts and arcs (still within the caps)
 const SURGE_WHITEOUT_HOLD = 0.12;
 const SURGE_STONE_PULSE_TIME = 1.0;  // s: all stones pulse together, then settle to their steady glow
@@ -185,7 +186,7 @@ const STONE_PLAYBACK_RATES = {       // per-stone variety, applied to boom, crac
   Stone_Soul: 1.0,
   Stone_Time: 1.1,
   Stone_Mind: 0.9,
-  Stone_Power: 1.0,
+  Stone_Power: 0.85,
 };
 const SURGE_GAIN = 1.0;              // complete_surge
 const HUM_LOOP_GAIN = 0.25;          // hum_loop, looping after the surge for as long as the glove is worn
@@ -414,7 +415,7 @@ let heldStone = null;
 let hoveredStone = null;
 let pinching = false;
 let usingFloor = false;
-let gauntletComplete = false; // all of COMPLETE_STONES fitted and the surge played (used by the snap step later)
+let gauntletComplete = false; // every stone fitted and the surge played (used by the snap step later)
 let surgeAt = -1;             // time the complete surge is due, or -1
 
 function setUpStones(root) {
@@ -624,7 +625,7 @@ function updateHeldStone(s) {
   s.object.quaternion.slerpQuaternions(s.restQuat, _sockQuat, 1 - s.shrink);
 }
 
-// Release the stone and animate it into its socket (also used by keys 1–5).
+// Release the stone and animate it into its socket (also used by keys 1–6).
 function beginSeat(s) {
   if (!s.socket || s.fitted || s.seating) return;
   if (heldStone === s) heldStone = null; // the pinch stays closed but holds nothing
@@ -660,7 +661,7 @@ function finishSeat(s) {
   s.object.scale.setScalar(1);
   s.object.updateMatrixWorld(true);
   playFitBurst(s.name);
-  if (surgeAt < 0 && !gauntletComplete && COMPLETE_STONES.every((n) => stoneByName(n)?.fitted)) {
+  if (surgeAt < 0 && !gauntletComplete && stones.every((st) => st.fitted)) {
     surgeAt = now + COMPLETE_SURGE_DELAY;
   }
 }
@@ -1316,10 +1317,10 @@ function playFitBurst(stoneName) {
 function playCompleteSurge() {
   gauntletComplete = true;
   if (DEBUG) console.log('[fit] complete surge');
-  const five = COMPLETE_STONES.map(stoneByName).filter((s) => s && s.fitted);
-  if (five.length) {
+  const fitted = stones.filter((s) => s.fitted);
+  if (fitted.length) {
     effects.push(new ArcCrawl({
-      start: now, duration: SURGE_DURATION, sources: five, tints: five.map((s) => s.tint), density: SURGE_DENSITY,
+      start: now, duration: SURGE_DURATION, sources: fitted, tints: fitted.map((s) => s.tint), density: SURGE_DENSITY,
     }));
   }
   triggerWhiteout(now, SURGE_WHITEOUT_HOLD);
