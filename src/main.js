@@ -23,6 +23,19 @@ const ASSUMED_EYE_HEIGHT = 1.6;      // floor estimate below the head if 'local-
 
 const STONE_NAMES = ['Stone_Power', 'Stone_Space', 'Stone_Reality', 'Stone_Soul', 'Stone_Time', 'Stone_Mind'];
 
+// Debug: per-frame held-stone distance log, asset load table, FPS readout.
+// Also switched on by adding ?debug to the page URL (handy on the headset).
+const DEBUG_DEFAULT = false;
+const DEBUG = DEBUG_DEFAULT || new URLSearchParams(location.search).has('debug');
+
+// Assets preloaded before Enter AR is enabled.
+const VFX_TEXTURE_NAMES = [
+  'star_09', 'magic_05', 'flare_01', 'scorch_01', 'scorch_03', 'circle_02', 'circle_05', 'light_01',
+  'spark_01', 'spark_02', 'spark_03', 'spark_04', 'spark_05', 'spark_06', 'star_01', 'star_04',
+];
+const AUDIO_NAMES = ['charge', 'stone_click', 'impact_boom', 'crackle', 'hum_loop', 'complete_surge'];
+const AUDIO_DECODE_SAMPLE_RATE = 48000; // Hz; the decoded buffers play in any AudioContext
+
 const button = document.getElementById('enter-ar');
 const statusEl = document.getElementById('status');
 const setStatus = (msg) => { statusEl.textContent = msg; };
@@ -59,16 +72,100 @@ const WRIST_CORRECTION = new THREE.Quaternion()
   .setFromAxisAngle(new THREE.Vector3(0, 1, -1).normalize(), Math.PI);
 
 let gauntlet = null;
-new GLTFLoader().load(
-  'assets/models/gauntlet.glb',
-  (gltf) => {
-    gauntlet = gltf.scene;
-    gauntlet.quaternion.copy(WRIST_CORRECTION);
-    anchor.add(gauntlet);
-    setUpStones(gauntlet);
-    checkSupport();
+async function loadGauntlet() {
+  const gltf = await new GLTFLoader().loadAsync('assets/models/gauntlet.glb');
+  gauntlet = gltf.scene;
+  gauntlet.quaternion.copy(WRIST_CORRECTION);
+  anchor.add(gauntlet);
+  setUpStones(gauntlet);
+}
+
+// --- Asset preloading ------------------------------------------------------
+// Everything loads before Enter AR is enabled. A texture or sound that fails
+// gets a fallback (a soft procedural dot / a synthesized sound) and a warning.
+const textures = {};     // name -> THREE.Texture
+const audioBuffers = {}; // name -> AudioBuffer, or null to synthesize that layer
+const loadLog = [];      // { kind, name, source: 'file' | 'fallback' }
+
+function logLoad(kind, name, fromFile, err) {
+  loadLog.push({ kind, name, source: fromFile ? 'file' : 'fallback' });
+  if (!fromFile) {
+    const why = (err && (err.message || err.type)) || String(err);
+    console.warn(`[assets] ${kind} "${name}" failed to load (${why}); using the fallback.`);
+  }
+}
+
+let fallbackTex = null;
+function fallbackTexture() {
+  if (fallbackTex) return fallbackTex;
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const g = c.getContext('2d');
+  const grd = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  grd.addColorStop(0, 'rgba(255,255,255,1)');
+  grd.addColorStop(0.3, 'rgba(255,255,255,0.45)');
+  grd.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = grd;
+  g.fillRect(0, 0, 64, 64);
+  fallbackTex = new THREE.CanvasTexture(c);
+  return fallbackTex;
+}
+
+const textureLoader = new THREE.TextureLoader();
+async function loadTexture(name) {
+  try {
+    textures[name] = await textureLoader.loadAsync(`assets/vfx/${name}.png`);
+    logLoad('texture', name, true);
+  } catch (err) {
+    textures[name] = fallbackTexture();
+    logLoad('texture', name, false, err);
+  }
+}
+
+// Decoding needs no user gesture in an OfflineAudioContext; the AudioContext
+// that plays them is created later, inside the Enter AR tap.
+const OfflineCtx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+const decodeCtx = OfflineCtx ? new OfflineCtx(1, 1, AUDIO_DECODE_SAMPLE_RATE) : null;
+async function loadAudio(name) {
+  try {
+    if (!decodeCtx) throw new Error('Web Audio is not available');
+    const res = await fetch(`assets/audio/${name}.mp3`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    audioBuffers[name] = await decodeCtx.decodeAudioData(await res.arrayBuffer());
+    logLoad('sound', name, true);
+  } catch (err) {
+    audioBuffers[name] = null;
+    logLoad('sound', name, false, err);
+  }
+}
+
+async function preload() {
+  const total = 1 + VFX_TEXTURE_NAMES.length + AUDIO_NAMES.length;
+  let done = 0;
+  const tick = () => setStatus(`Loading assets… ${++done}/${total}`);
+  setStatus(`Loading assets… 0/${total}`);
+  await Promise.all([
+    loadGauntlet().then(tick),
+    ...VFX_TEXTURE_NAMES.map((n) => loadTexture(n).then(tick)),
+    ...AUDIO_NAMES.map((n) => loadAudio(n).then(tick)),
+  ]);
+}
+
+function onAssetsReady() {
+  const fallbacks = loadLog.filter((e) => e.source === 'fallback').map((e) => e.name);
+  if (DEBUG) {
+    console.log('[assets] load sources:');
+    console.table(loadLog);
+    for (const e of loadLog) console.log(`[assets] ${e.kind} ${e.name}: ${e.source}`);
+  }
+  if (fallbacks.length) console.warn(`[assets] using fallbacks for: ${fallbacks.join(', ')}`);
+}
+
+preload().then(
+  async () => {
+    onAssetsReady();
+    await checkSupport();
   },
-  undefined,
   (err) => {
     console.error(err);
     setStatus('Could not load assets/models/gauntlet.glb.');
