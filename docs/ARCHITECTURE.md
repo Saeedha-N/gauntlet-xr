@@ -70,13 +70,14 @@ docs/                 this file
 |---|---|
 | `VfxSystem.js` | Owns the shared renderers below and the list of running effects. Starts the effects from events. |
 | `SpritePool.js` | One instanced, additive billboard batch per texture (one draw call each), refilled every frame. Also handles axis-stretched sprites (streaks) and the crawl sprites. |
-| `ArcLines.js` | Pooled `LineSegments` for lightning arcs, refilled every frame. |
+| `ArcLines.js` | The lightning ribbons: each arc segment is an eye-facing quad with a white-hot core, a tinted glow and round ends, all in one mesh (one draw call) refilled every frame. (WebGL lines are always 1 px wide, too thin in a headset.) |
 | `SparkParticles.js` | Pooled spark particles with gravity and drag. |
 | `BurstLight.js` | One shared `PointLight`. It is added at start so no shader recompiles mid-session; each effect offers an intensity and the strongest wins. |
 | `WhiteOut.js` | A full-view flash quad in clip space. |
 | `FallbackTextures.js` | The generated dot texture used when a sprite PNG fails to load. |
 | `FitBurst.js` | The burst when a stone seats: white-out, core flare, lens streak, rays, halo, shockwave and sparks. |
-| `ArcCrawl.js` | Arcs crawling over the glove surface from a socket, used after a fit and, denser, in the surge. |
+| `LightningBlast.js` | The fit's mini explosion: thick jagged bolts that shoot out of the socket, fork, crackle and die away in about half a second. |
+| `ArcCrawl.js` | Arcs crawling over the glove surface from a socket, used after a fit (extra bright at first) and, denser, in the surge. |
 | `CompleteSurge.js` | Starts the all-stones surge: a dense arc crawl plus a long white-out. |
 
 ### audio/
@@ -104,6 +105,7 @@ docs/                 this file
 
 ## Startup
 
+0. `index.html` preloads `assets/models/gauntlet.glb` (`<link rel="preload">`), so the largest download starts with the page instead of after the app has started up; `GLTFLoader` then reuses it. Keep its `href` in step with `MODEL_URL`.
 1. `main.js` creates `App` and calls `start()`.
 2. `App.start()` starts the animation loop, which renders the preview while loading.
 3. `AssetLoader.load()` loads everything. The glove model is attached as soon as it arrives.
@@ -149,7 +151,7 @@ Events fire synchronously. A fit that completes inside `StoneManager.update` the
 | `stone:fit-request` | `{ name }` | `DesktopControls` (keys `1`–`6`) | `StoneManager`: start seating that stone |
 | `stone:grabbed` | `{ stone }` | `StoneManager` | (none) |
 | `stone:released` | `{ stone }` | `StoneManager` | (none) |
-| `stone:fitted` | `{ stone }` | `StoneManager` | `VfxSystem` (fit burst, arc crawl, white-out), `GauntletSounds` (fit sound) |
+| `stone:fitted` | `{ stone }` | `StoneManager` | `VfxSystem` (fit burst, lightning blast, arc crawl, white-out), `GauntletSounds` (fit sound) |
 | `gauntlet:complete` | `{ stones }` | `StoneManager`, `COMPLETE_SURGE_DELAY` after the sixth fit | `VfxSystem` (complete surge), `GauntletSounds` (surge sound, then the glove hum) |
 
 The charge sound is not event-driven. `GauntletSounds.update` reads the held stone's `charge` every frame.
@@ -169,9 +171,9 @@ The charge sound is not event-driven. `GauntletSounds.update` reads the held sto
                                            ┌────────────┴────────────┐
                                            ▼                         ▼
                                        VfxSystem               GauntletSounds
-                           FitBurst · ArcCrawl · CompleteSurge   fit · surge · hum
-                           SpritePool · ArcLines · Sparks        (charge: polled from
-                           BurstLight · WhiteOut                   StoneManager)
+                 FitBurst · LightningBlast · ArcCrawl          fit · surge · hum
+                 CompleteSurge · SpritePool · ArcLines         (charge: polled from
+                 Sparks · BurstLight · WhiteOut                  StoneManager)
                                                                       │
                                                                   AudioEngine
 ```
