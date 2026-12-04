@@ -18,10 +18,52 @@ const SCATTER_MAX_RADIUS = 1.5;
 const SCATTER_ARC_DEG = 180;         // centered on the starting view direction: front and both sides
 const SCATTER_JITTER = 0.2;          // random angle jitter, as a fraction of the angle between stones
 const STONE_HEIGHT = 0.95;           // stone center above the floor (about waist height)
-const PEDESTAL_GAP = 0.04;           // stone center floats this far above its pedestal top
+const PEDESTAL_GAP = 0.07;           // stone center floats this far above its pedestal top (clears the 2.8× Mind stone)
 const ASSUMED_EYE_HEIGHT = 1.6;      // floor estimate below the head if 'local-floor' is not granted
 
 const STONE_NAMES = ['Stone_Power', 'Stone_Space', 'Stone_Reality', 'Stone_Soul', 'Stone_Time', 'Stone_Mind'];
+
+// --- Stones: scale, charge-up, auto-fit ------------------------------------
+// Stone_X fits Socket_X. The glove also has a Power stone and socket: it fits
+// like the others, but only COMPLETE_STONES count towards the complete surge.
+const DISPLAY_SCALE_FREE = 2.8;      // × model scale for every stone not seated in the glove
+const FIT_SHRINK_DISTANCE = 0.30;    // m: a held stone shrinks (smoothstep 2.8 → 1.0) and charges up inside this distance of its socket
+const FIT_SNAP_DISTANCE = 0.05;      // m: inside this it leaves the pinch and seats itself
+const FIT_SEAT_DURATION = 0.2;       // s: ease-in move into the exact socket pose
+const FREE_EASE_RATE = 10;           // 1/s: a stone let go near its socket eases back to full size and its rest orientation
+const CHARGE_EMISSIVE_MAX = 2.0;     // × base emissive intensity when the stone reaches its socket
+const CHARGE_RING_SIZE_MIN = 0.03;   // m: circle_05 at the socket, at the edge of the shrink range…
+const CHARGE_RING_SIZE_MAX = 0.12;   // m: …and right at the socket
+const CHARGE_RING_OPACITY_MAX = 0.9;
+const GLOW_SIZE_RATIO = 6;           // fitted-stone light_01 glow width = stone radius × this
+const GLOW_OPACITY = 0.35;
+const GLOW_PULSE_DEPTH = 0.3;        // ± fraction of GLOW_OPACITY
+const GLOW_PULSE_PERIOD = 2.6;       // s
+const GLOW_FADE_IN = 0.6;            // s after seating
+const COMPLETE_STONES = ['Stone_Space', 'Stone_Reality', 'Stone_Soul', 'Stone_Time', 'Stone_Mind'];
+const COMPLETE_SURGE_DELAY = 0.6;    // s after the last of COMPLETE_STONES starts its fit burst
+const STONE_TINTS = {
+  Stone_Space: '#3A7BFF',
+  Stone_Reality: '#FF2A2A',
+  Stone_Soul: '#FF7A1A',
+  Stone_Time: '#2BFF6A',
+  Stone_Mind: '#FFD21A',
+  Stone_Power: '#8A3BFF',            // not in the five; matches the model's violet
+};
+
+// Desktop test: keys 1–5 fit these stones, key 0 resets. The stones wait in a
+// row above the spinning preview glove (meters, in the preview's world space).
+const DESKTOP_FIT_KEYS = { 1: 'Stone_Space', 2: 'Stone_Reality', 3: 'Stone_Soul', 4: 'Stone_Time', 5: 'Stone_Mind' };
+const DESKTOP_ROW_Y = 0.23;
+const DESKTOP_ROW_Z = -0.05;
+const DESKTOP_ROW_HALF_WIDTH = 0.3;
+
+// --- Complete surge (all of COMPLETE_STONES fitted) ------------------------
+const SURGE_STONE_PULSE_TIME = 1.0;  // s: all stones pulse together, then settle to their steady glow
+const SURGE_STONE_PULSE_COUNT = 3;   // pulses within that time
+const SURGE_STONE_PULSE_PEAK = 4.0;  // × base emissive intensity at the top of a pulse
+const SURGE_GLOW_GROWTH = 0.6;       // glow sprite grows by up to this fraction during the pulse
+const SURGE_GLOW_OPACITY = 0.6;      // extra glow opacity at the top of a pulse
 
 // Debug: per-frame held-stone distance log, asset load table, FPS readout.
 // Also switched on by adding ?debug to the page URL (handy on the headset).
@@ -175,6 +217,7 @@ function onAssetsReady() {
   }
   if (fallbacks.length) console.warn(`[assets] using fallbacks for: ${fallbacks.join(', ')}`);
   setUpVfx();
+  placeStonesDesktop();
 }
 
 preload().then(
@@ -201,16 +244,23 @@ const stonesRoot = new THREE.Group(); // identity transform, so stone positions 
 stonesRoot.visible = false;           // shown once the stones are placed in AR
 scene.add(stonesRoot);
 
-// One record per stone: { name, object, restQuat, mats: [{ material, base }], pedestal }
+// One record per stone:
+//   name, object, restQuat, mats: [{ material, base }], pedestal,
+//   socket (Object3D or null), socketLocal / seatNormal (glove frame), tint, radius,
+//   home (scatter position), state flags (hovered, inRange, seating, fitted) and their timers.
 const stones = [];
 let stonesPlaced = false;
 let heldStone = null;
 let hoveredStone = null;
 let pinching = false;
 let usingFloor = false;
+let gauntletComplete = false; // all of COMPLETE_STONES fitted and the surge played (used by the snap step later)
+let surgeAt = -1;             // time the complete surge is due, or -1
 
 function setUpStones(root) {
   const missing = [];
+  root.updateMatrixWorld(true);
+  const toGlove = root.matrixWorld.clone().invert();
   for (const name of STONE_NAMES) {
     const object = root.getObjectByName(name);
     if (!object) {
@@ -219,22 +269,46 @@ function setUpStones(root) {
     }
     // Turn the stone so its table (flat top facet) faces up. The socket's seat
     // normal is the direction the table faces while it sits on the glove.
-    const socket = root.getObjectByName(name.replace('Stone_', 'Socket_'));
+    const socket = root.getObjectByName(name.replace('Stone_', 'Socket_')) || null;
     const n = socket && socket.userData.seat_normal_gltf;
     const restQuat = new THREE.Quaternion();
+    const seatNormal = new THREE.Vector3(0, 0, -1); // glove back, if the socket has no normal
     if (Array.isArray(n) && n.length === 3) {
-      restQuat.setFromUnitVectors(new THREE.Vector3(...n).normalize(), UP);
+      seatNormal.set(...n).normalize();
+      restQuat.setFromUnitVectors(seatNormal, UP);
     }
+    if (!socket) console.warn(`${name} has no matching socket, so it can't be fitted.`);
+    const socketLocal = socket ? socket.getWorldPosition(new THREE.Vector3()).applyMatrix4(toGlove) : null;
     // Each stone has its own material, so its glow can change without cloning.
     const mats = [];
+    let radius = 0.01;
     object.traverse((o) => {
-      if (o.isMesh) mats.push({ material: o.material, base: o.material.emissiveIntensity });
+      if (!o.isMesh) return;
+      mats.push({ material: o.material, base: o.material.emissiveIntensity });
+      o.geometry.computeBoundingSphere();
+      const bs = o.geometry.boundingSphere;
+      radius = Math.max(radius, bs.radius + bs.center.length());
     });
     const pedestal = new THREE.Mesh(PEDESTAL_GEOMETRY, PEDESTAL_MATERIAL);
     stonesRoot.add(object, pedestal); // re-parenting removes the stone from the glove
-    stones.push({ name, object, restQuat, mats, pedestal });
+    object.scale.setScalar(DISPLAY_SCALE_FREE);
+    stones.push({
+      name, object, restQuat, mats, pedestal, socket, socketLocal, seatNormal, radius,
+      tint: new THREE.Color(STONE_TINTS[name] || '#ffffff'),
+      home: new THREE.Vector3(),
+      hovered: false,
+      inRange: false, shrink: 1, charge: 0,  // held near its socket: shrink 1 → 0, charge 0 → 1
+      seating: false, seatT: 0,
+      seatFromPos: new THREE.Vector3(), seatFromQuat: new THREE.Quaternion(), seatFromScale: 1,
+      fitted: false, fittedAt: 0,
+      glowPhase: Math.random() * Math.PI * 2,
+    });
   }
   if (missing.length) console.error(`gauntlet.glb is missing stone(s): ${missing.join(', ')}`);
+}
+
+function stoneByName(name) {
+  return stones.find((s) => s.name === name) || null;
 }
 
 function shuffled(list) {
@@ -271,28 +345,65 @@ function placeStones(frame, refSpace) {
     const angle = start + i * step + (Math.random() * 2 - 1) * SCATTER_JITTER * step;
     const radius = THREE.MathUtils.randFloat(SCATTER_MIN_RADIUS, SCATTER_MAX_RADIUS);
     const dir = forward.clone().applyAxisAngle(UP, angle);
-    s.object.position.set(p.x + dir.x * radius, floorY + STONE_HEIGHT, p.z + dir.z * radius);
-    s.object.quaternion.copy(s.restQuat);
-    s.object.scale.setScalar(1);
-    s.pedestal.position.set(s.object.position.x, floorY + PEDESTAL_HEIGHT / 2, s.object.position.z);
+    s.home.set(p.x + dir.x * radius, floorY + STONE_HEIGHT, p.z + dir.z * radius);
+    s.pedestal.position.set(s.home.x, floorY + PEDESTAL_HEIGHT / 2, s.home.z);
+    s.pedestal.visible = true;
   });
+  returnStonesHome();
   stonesRoot.visible = true;
   return true;
 }
 
-function resetStones() {
-  heldStone = null;
-  pinching = false;
+// Desktop preview: a row of stones above the spinning glove, no pedestals.
+function placeStonesDesktop() {
+  const n = stones.length;
+  stones.forEach((s, i) => {
+    const x = n > 1 ? -DESKTOP_ROW_HALF_WIDTH + (2 * DESKTOP_ROW_HALF_WIDTH * i) / (n - 1) : 0;
+    s.home.set(x, DESKTOP_ROW_Y, DESKTOP_ROW_Z);
+    s.pedestal.visible = false;
+  });
+  returnStonesHome();
+  stonesRoot.visible = true;
+}
+
+// Take every stone out of the glove and put it back at its scatter position.
+function returnStonesHome() {
   setHover(null);
+  heldStone = null;
+  for (const s of stones) {
+    stonesRoot.add(s.object);
+    s.object.position.copy(s.home);
+    s.object.quaternion.copy(s.restQuat);
+    s.object.scale.setScalar(DISPLAY_SCALE_FREE);
+    s.inRange = false;
+    s.shrink = 1;
+    s.charge = 0;
+    s.seating = false;
+    s.fitted = false;
+    for (const m of s.mats) m.material.emissiveIntensity = m.base;
+  }
+  gauntletComplete = false;
+  surgeAt = -1;
+}
+
+// Key 0, and the start and end of every AR session.
+function resetAll() {
+  returnStonesHome();
+  stopAllEffects();
+}
+
+function resetStones() {
+  resetAll();
+  pinching = false;
   stonesPlaced = false;
-  stonesRoot.visible = false;
+  placeStonesDesktop(); // back to the desktop preview; re-scattered around you on the next session
 }
 
 function nearestFreeStone(point, maxDist) {
   let best = null;
   let bestDist = maxDist;
   for (const s of stones) {
-    if (s === heldStone) continue;
+    if (s === heldStone || s.fitted || s.seating) continue; // fitted stones can't be picked up again
     const d = s.object.position.distanceTo(point);
     if (d < bestDist) {
       best = s;
@@ -309,9 +420,123 @@ function setHover(stone) {
   if (stone) applyHighlight(stone, true);
 }
 
+// Scale and glow are applied each frame in updateStones().
 function applyHighlight(s, on) {
-  s.object.scale.setScalar(on ? HOVER_SCALE : 1);
-  for (const m of s.mats) m.material.emissiveIntensity = m.base * (on ? HOVER_EMISSIVE_BOOST : 1);
+  s.hovered = on;
+}
+
+// --- Charge-up, auto-fit and fitted glow -----------------------------------
+const _sockPos = new THREE.Vector3();
+const _sockQuat = new THREE.Quaternion();
+const _sockScale = new THREE.Vector3();
+const _v = new THREE.Vector3();
+
+function socketPose(s, pos, quat) {
+  s.socket.matrixWorld.decompose(pos, quat, _sockScale);
+}
+
+// Called each frame for the stone in the right-hand pinch.
+function updateHeldStone(s) {
+  s.inRange = false;
+  s.charge = 0;
+  s.shrink = 1;
+  if (!s.socket) {
+    if (DEBUG) console.log(`[fit] ${s.name}: no matching socket`);
+    return;
+  }
+  if (!anchor.visible) {
+    if (DEBUG) console.log(`[fit] ${s.name}: glove not tracked`);
+    return;
+  }
+  socketPose(s, _sockPos, _sockQuat);
+  const d = s.object.position.distanceTo(_sockPos);
+  if (DEBUG) console.log(`[fit] ${s.name} to socket: ${d.toFixed(3)} m`);
+  if (d <= FIT_SNAP_DISTANCE) {
+    beginSeat(s); // leaves the pinch
+    return;
+  }
+  if (d >= FIT_SHRINK_DISTANCE) return;
+  s.inRange = true;
+  s.shrink = THREE.MathUtils.smoothstep(d, 0, FIT_SHRINK_DISTANCE); // 1 at the edge of the range, 0 at the socket
+  s.charge = 1 - d / FIT_SHRINK_DISTANCE;
+  // Turn it towards its seated orientation as it shrinks, so the seat move is short.
+  s.object.quaternion.slerpQuaternions(s.restQuat, _sockQuat, 1 - s.shrink);
+}
+
+// Release the stone and animate it into its socket (also used by keys 1–5).
+function beginSeat(s) {
+  if (!s.socket || s.fitted || s.seating) return;
+  if (heldStone === s) heldStone = null; // the pinch stays closed but holds nothing
+  if (hoveredStone === s) setHover(null);
+  s.inRange = false;
+  s.charge = 0;
+  s.seating = true;
+  s.seatT = 0;
+  s.seatFromPos.copy(s.object.position);
+  s.seatFromQuat.copy(s.object.quaternion);
+  s.seatFromScale = s.object.scale.x;
+}
+
+function updateSeating(s) {
+  s.seatT += dt;
+  const u = Math.min(1, s.seatT / FIT_SEAT_DURATION);
+  const e = u * u; // ease-in
+  socketPose(s, _sockPos, _sockQuat); // the glove keeps moving, so chase its current pose
+  s.object.position.lerpVectors(s.seatFromPos, _sockPos, e);
+  s.object.quaternion.slerpQuaternions(s.seatFromQuat, _sockQuat, e);
+  s.object.scale.setScalar(THREE.MathUtils.lerp(s.seatFromScale, 1, e));
+  if (u >= 1) finishSeat(s);
+}
+
+function finishSeat(s) {
+  // Parent it to its socket at identity: exactly where it sat in the model.
+  s.seating = false;
+  s.fitted = true;
+  s.fittedAt = now;
+  s.socket.add(s.object);
+  s.object.position.set(0, 0, 0);
+  s.object.quaternion.identity();
+  s.object.scale.setScalar(1);
+  s.object.updateMatrixWorld(true);
+  playFitBurst(s.name);
+  if (surgeAt < 0 && !gauntletComplete && COMPLETE_STONES.every((n) => stoneByName(n)?.fitted)) {
+    surgeAt = now + COMPLETE_SURGE_DELAY;
+  }
+}
+
+// Per-frame scale, emissive glow and the stone's own sprites (charge ring, fitted glow).
+function updateStones() {
+  const surge = surgePulse(); // 0..1 while the complete surge pulses the stones
+  const ease = Math.min(1, dt * FREE_EASE_RATE);
+  for (const s of stones) {
+    let emissive = 1;
+    if (s.seating) {
+      updateSeating(s);
+      emissive = CHARGE_EMISSIVE_MAX;
+    } else if (s.fitted) {
+      emissive = 1 + (SURGE_STONE_PULSE_PEAK - 1) * surge;
+      if (anchor.visible) {
+        const age = now - s.fittedAt;
+        const pulse = 1 + GLOW_PULSE_DEPTH * Math.sin((age / GLOW_PULSE_PERIOD) * Math.PI * 2 + s.glowPhase);
+        const fadeIn = Math.min(1, age / GLOW_FADE_IN);
+        const size = s.radius * GLOW_SIZE_RATIO * (1 + SURGE_GLOW_GROWTH * surge);
+        _v.setFromMatrixPosition(s.object.matrixWorld);
+        sprite('light_01', _v, size, size, 0, s.tint, GLOW_OPACITY * pulse * fadeIn + SURGE_GLOW_OPACITY * surge);
+      }
+    } else if (s === heldStone && s.inRange) {
+      s.object.scale.setScalar(1 + (DISPLAY_SCALE_FREE - 1) * s.shrink);
+      emissive = 1 + (CHARGE_EMISSIVE_MAX - 1) * s.charge;
+      const size = THREE.MathUtils.lerp(CHARGE_RING_SIZE_MIN, CHARGE_RING_SIZE_MAX, s.charge);
+      sprite('circle_05', _v.setFromMatrixPosition(s.socket.matrixWorld), size, size, 0, s.tint, CHARGE_RING_OPACITY_MAX * s.charge);
+    } else {
+      // Free: ease back to full display size and the rest orientation.
+      const target = DISPLAY_SCALE_FREE * (s.hovered ? HOVER_SCALE : 1);
+      s.object.scale.setScalar(THREE.MathUtils.lerp(s.object.scale.x, target, ease));
+      s.object.quaternion.slerp(s.restQuat, ease);
+      if (s.hovered) emissive = HOVER_EMISSIVE_BOOST;
+    }
+    for (const m of s.mats) m.material.emissiveIntensity = m.base * emissive;
+  }
 }
 
 // --- Additive sprite renderer ----------------------------------------------
@@ -552,6 +777,43 @@ function endVfxFrame() {
   }
 }
 
+// --- Effects ---------------------------------------------------------------
+// Each active effect has update() returning false once it has finished. They
+// hold only plain numbers and references into the pools above, so a finished
+// effect leaves nothing to dispose.
+const effects = [];
+let surgePulseStart = -Infinity;
+
+function updateEffects() {
+  for (let i = effects.length - 1; i >= 0; i--) {
+    if (!effects[i].update()) effects.splice(i, 1);
+  }
+}
+
+// 0..1: three decaying pulses over SURGE_STONE_PULSE_TIME, then 0.
+function surgePulse() {
+  const t = now - surgePulseStart;
+  if (t < 0 || t > SURGE_STONE_PULSE_TIME) return 0;
+  const u = t / SURGE_STONE_PULSE_TIME;
+  return Math.abs(Math.sin(Math.PI * SURGE_STONE_PULSE_COUNT * u)) * (1 - u);
+}
+
+function playFitBurst(stoneName) {
+  if (DEBUG) console.log(`[fit] ${stoneName} seated`);
+}
+
+function playCompleteSurge() {
+  gauntletComplete = true;
+  surgePulseStart = now;
+  if (DEBUG) console.log('[fit] complete surge');
+}
+
+function stopAllEffects() {
+  effects.length = 0;
+  P.n = 0;
+  surgePulseStart = -Infinity;
+}
+
 // Compile every effect shader before entering XR, so the first burst doesn't hitch.
 async function precompileVfx() {
   const hidden = [];
@@ -660,7 +922,14 @@ renderer.setAnimationLoop((time, frame) => {
   anchor.updateMatrixWorld(true);
 
   if (vfxReady) {
+    if (heldStone) updateHeldStone(heldStone);
+    if (surgeAt >= 0 && now >= surgeAt) {
+      surgeAt = -1;
+      playCompleteSurge();
+    }
     beginVfxFrame();
+    updateStones();
+    updateEffects();
     updateParticles(dt, SPARK_GRAVITY, SPARK_DRAG);
     endVfxFrame();
   }
@@ -715,6 +984,8 @@ button.addEventListener('click', async () => {
       setStatus('AR session ended.');
     });
 
+    resetAll();                 // start every session with all stones free
+    stonesRoot.visible = false; // until they are scattered around you
     await renderer.xr.setSession(session);
     button.textContent = 'In AR…';
     setStatus('In AR. Show your left hand; pinch the stones with your right.');
@@ -723,6 +994,18 @@ button.addEventListener('click', async () => {
     button.disabled = false;
     setStatus(`Could not start AR: ${err.message || err}`);
   }
+});
+
+// --- Desktop test keys -----------------------------------------------------
+window.addEventListener('keydown', (e) => {
+  if (e.repeat || !vfxReady) return;
+  if (e.key === '0') {
+    resetAll();
+    return;
+  }
+  const name = DESKTOP_FIT_KEYS[e.key];
+  const s = name && stoneByName(name);
+  if (s) beginSeat(s); // seats it, then plays the burst
 });
 
 window.addEventListener('resize', () => {
