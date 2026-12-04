@@ -12,6 +12,10 @@
     #enter-ar:disabled { opacity: 0.4; cursor: not-allowed; }
     #status { max-width: 36em; text-align: center; line-height: 1.4; }
   </style>
+  <!-- Start downloading the glove (the largest asset) as soon as the page opens,
+       in parallel with the scripts, instead of after the app has started up.
+       Must match src/config/assets.js MODEL_URL; GLTFLoader's fetch reuses it. -->
+  <link rel="preload" href="assets/models/gauntlet.glb" as="fetch" crossorigin>
   <script type="importmap">
     {
       "imports": {
