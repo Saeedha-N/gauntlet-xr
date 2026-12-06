@@ -45,10 +45,137 @@ export const GLOW_FADE_IN = 0.6;            // s after seating
 export const COMPLETE_SURGE_DELAY = 0.6;    // s after the last stone starts its fit burst
 
 // Desktop test: the stones wait in a row above the spinning preview glove
-// (meters, in the preview's world space). The keys are in config/stones.js.
-export const DESKTOP_ROW_Y = 0.23;
+// (meters, desktop world: floor at y = 0). The keys are in config/stones.js.
+export const DESKTOP_ROW_Y = 1.42;
 export const DESKTOP_ROW_Z = -0.05;
 export const DESKTOP_ROW_HALF_WIDTH = 0.3;
+export const STONE_PEDESTAL_CLEARANCE = 0.4; // m: no scattered stone closer than this (horizontally) to the glove pedestal
+
+// --- Desktop preview (no headset) ------------------------------------------
+// The desktop world has its floor at y = 0. The glove pedestal is placed as if
+// a viewer stood at DESKTOP_HEAD_POSITION looking along −Z; the page camera
+// frames the pedestal, the glove, its hint and the stone row.
+export const DESKTOP_HEAD_POSITION = [0, 1.6, 0.6];
+export const DESKTOP_CAMERA_POSITION = [0, 1.35, 0.95];
+export const DESKTOP_CAMERA_TARGET = [0, 1.1, 0];
+export const PREVIEW_POSITION = [0, 1.12, 0]; // the worn glove on desktop: upright, spinning, where the pedestal glove was
+export const PREVIEW_SPIN_RATE = 0.5;       // rad/s
+
+// --- Glove pedestal and pick-up-and-wear (WearController) -----------------
+// Placement, once per session, from the first viewer pose (meters).
+export const GLOVE_PEDESTAL_DISTANCE = 0.6; // in front of the head, horizontally (head pitch ignored)
+export const GLOVE_HOVER_BELOW_HEAD = 0.55; // glove hover height = clamp(head height − this, MIN, MAX) above the floor (about elbow height)
+export const GLOVE_HOVER_MIN = 0.85;
+export const GLOVE_HOVER_MAX = 1.15;
+export const GLOVE_HOVER_GAP = 0.10;        // glove wrist origin above the pedestal top (pedestal height = hover height − this)
+export const GLOVE_PEDESTAL_CENTER_Y = 0.035; // glove-frame Y (toward the fingers) of the point centred over the pedestal
+// The pedestal itself (original geometry: a lathed column with a bevelled top).
+export const GLOVE_PEDESTAL_RADIUS = 0.11;
+export const GLOVE_PEDESTAL_BEVEL = 0.012;  // m: the top edge is chamfered by this much
+export const GLOVE_PEDESTAL_SEGMENTS = 48;
+export const GLOVE_PEDESTAL_COLOR = '#4A3622'; // dark bronze
+export const GLOVE_PEDESTAL_METALNESS = 1;
+export const GLOVE_PEDESTAL_ROUGHNESS = 0.5;
+export const GLOVE_PEDESTAL_RING_COLOR = '#FFB347'; // thin emissive ring round the top edge
+export const GLOVE_PEDESTAL_RING_TUBE = 0.0035;     // m, tube radius
+export const GLOVE_PEDESTAL_RING_TUBE_SEGMENTS = 8;
+export const GLOVE_PEDESTAL_RING_EMISSIVE_MIN = 0.6; // emissiveIntensity with no hand near…
+export const GLOVE_PEDESTAL_RING_EMISSIVE_MAX = 2.0; // …and with the left hand at the glove
+export const GLOVE_PEDESTAL_GLOW_SIZE = 0.2;         // m: circle_05 decal on the top, under the glove
+export const GLOVE_PEDESTAL_GLOW_COLOR = '#FFB347';
+export const GLOVE_PEDESTAL_GLOW_OPACITY = 0.35;
+export const GLOVE_PEDESTAL_GLOW_PULSE_DEPTH = 0.3;  // ± fraction of the opacity
+export const GLOVE_PEDESTAL_GLOW_PULSE_FREQ = 0.5;   // Hz
+export const GLOVE_PEDESTAL_GLOW_PROXIMITY_BOOST = 0.6; // extra opacity with the left hand at the glove
+export const GLOVE_PEDESTAL_GLOW_LIFT = 0.002;       // m above the top, so the decal doesn't z-fight
+export const GLOVE_PEDESTAL_SINK_DEPTH = 0.15;       // m: once equipping starts the pedestal sinks…
+export const GLOVE_PEDESTAL_SINK_TIME = 0.6;         // …and fades out over this, then hides
+// The glove on the pedestal: horizontal, palm down, fingers away from the user.
+export const GLOVE_BOB_AMPLITUDE = 0.01;    // m, ±
+export const GLOVE_BOB_FREQ = 0.4;          // Hz
+export const GLOVE_SWAY_DEG = 5;            // slow yaw sway, ±
+export const GLOVE_SWAY_FREQ = 0.12;        // Hz
+export const GLOVE_IDLE_EASE_RATE = 3;      // 1/s: bob and sway ease to a stop (and back) as the left hand comes and goes
+// Approach feedback (left hand only, while on the pedestal).
+export const APPROACH_RANGE = 0.35;         // m, left wrist to the glove's wrist origin (pedestal pose)
+export const APPROACH_EASE_RATE = 6;        // 1/s: proximity (0..1) follows the hand this fast
+export const ASSIST_RANGE = 0.18;           // m: magnetic assist inside this…
+export const ASSIST_PULL = 0.4;             // …the glove eases up to this fraction of the way toward the left wrist…
+export const ASSIST_TURN = 0.5;             // …and turns up to this fraction of the way to the hand's orientation
+export const ASSIST_EASE_RATE = 8;          // 1/s
+// Equip condition: all true for EQUIP_CONFIRM_TIME, so it can't flicker.
+export const WEAR_DISTANCE = 0.10;          // m, left wrist to the glove's wrist origin (as it is now, assist included)
+export const EQUIP_MAX_ANGLE_DEG = 50;      // between the hand's forward (wrist → middle metacarpal) and the glove's
+export const EQUIP_PALM_DOT_MIN = 0.3;      // hand palm normal · glove palm direction
+export const EQUIP_CONFIRM_TIME = 0.1;      // s
+// Equipping: every bone blends from the glove's pose to the hand's.
+export const EQUIP_TIME = 0.35;             // s, ease-out
+export const WEAR_CLOSE_TIME = 0.2;         // s after equip start: the cuff "closes" (clank, ring burst, sparks, light)
+export const CUFF_POINT = [0, -0.08, 0];    // glove frame: where the clank and the equip burst happen
+export const EQUIP_COLOR = '#FFB347';       // warm: ring burst, sparks, light
+export const EQUIP_RING_SIZE_START = 0.03;  // m, circle_02…
+export const EQUIP_RING_SIZE_END = 0.18;
+export const EQUIP_RING_TIME = 0.35;        // s
+export const EQUIP_RING_OPACITY = 0.9;
+export const EQUIP_SPARK_COUNT = 14;
+export const EQUIP_SPARK_LIFE = 0.5;          // s, longest…
+export const EQUIP_SPARK_LIFE_MIN = 0.6;      // …shortest, × EQUIP_SPARK_LIFE
+export const EQUIP_SPARK_SPEED_MIN = 0.3;   // m/s
+export const EQUIP_SPARK_SPEED_MAX = 0.8;
+export const EQUIP_SPARK_SIZE_MIN = 0.008;
+export const EQUIP_SPARK_SIZE_MAX = 0.018;
+export const EQUIP_LIGHT_PEAK = 2.5;        // BurstLight intensity…
+export const EQUIP_LIGHT_DECAY = 0.3;       // …back to 0 over this (s)
+// Worn.
+export const WORN_LOST_HIDE_TIME = 0.3;     // s without the left hand before the glove hides…
+export const WORN_FADE_IN_TIME = 0.15;      // …and it fades back in over this when the hand returns
+export const GLOVE_RESET_FADE_TIME = 0.3;   // s: the glove (and pedestal) fade back in on the pedestal after a reset
+
+// --- Hints (world-space text panels; WearHints) ----------------------------
+export const HINT_FADE_TIME = 0.3;          // s, in and out
+export const HINT_FONT_SIZE = 0.018;        // m per em: readable at 0.6 m
+export const HINT_CANVAS_FONT_PX = 64;      // canvas pixels per em
+export const HINT_PADDING = 0.4;            // em round the text
+export const HINT_LINE_SPACING = 1.25;      // × the font size, line to line
+export const HINT_CANVAS_STEP = 64;         // px: canvas sizes round up to this, so similar text reuses its texture
+export const HINT_TEXT_COLOR = '#FFF1DC';
+export const HINT_BACKGROUND = 'rgba(14, 10, 6, 0.62)';
+export const HINT_ABOVE_GLOVE = 0.22;       // m above the glove on the pedestal
+export const HINT_SLIDE_RETURN_TIME = 3;    // s the left hand must stay out of APPROACH_RANGE before the slide hint returns
+export const HINT_COLLECT_TIME = 4;         // s "Collect the stones" shows after the glove is worn…
+export const HINT_COLLECT_ABOVE = 0.15;     // …this far above the worn glove
+export const RIGHT_HAND_HINT_DISTANCE = 0.15; // m: right wrist this close to the glove…
+export const RIGHT_HAND_HINT_DELAY = 1;     // …for this long shows "Use your left hand"…
+export const RIGHT_HAND_HINT_TIME = 2;      // …for at least this long
+export const STONE_WEAR_HINT_DISTANCE = 0.15; // m: a held stone this close to the glove on its pedestal…
+export const STONE_WEAR_HINT_TIME = 2;      // …shows "Wear the gauntlet first" for this long
+export const HEAD_HINT_DISTANCE = 0.6;      // m in front of the head (controllers hint)…
+export const HEAD_HINT_DROP = 0.1;          // …and this far below eye level
+export const CONTROLLER_HINT_DELAY = 1;     // s with no hand input source before the controllers hint shows
+// Ghost hand: a translucent low-poly left hand that slides into the cuff on a loop.
+export const GHOST_LOOP_TIME = 2.5;         // s per loop
+export const GHOST_FADE_IN_END = 0.25;      // s into the loop: faded in at the start offset…
+export const GHOST_SLIDE_END = 1.5;         // …slid into the cuff…
+export const GHOST_HOLD_END = 1.9;          // …held…
+export const GHOST_FADE_OUT_END = 2.3;      // …faded out (hidden for the rest of the loop)
+export const GHOST_START_OFFSET = 0.3;      // m back from the glove's wrist origin (toward the user) at the start
+export const GHOST_COLOR = '#FFD9A0';
+export const GHOST_OPACITY = 0.22;          // fill
+export const GHOST_EDGE_OPACITY = 0.55;     // outline
+export const GHOST_EDGE_ANGLE = 30;         // degrees: outline where faces meet at more than this
+// Ghost hand shape, glove frame (meters): wrist at the origin, fingers +Y, back of the hand −Z, thumb −X.
+export const GHOST_HAND_SHAPE = Object.freeze({
+  palm: [0.075, 0.085, 0.024],              // width, length, thickness; starts at the wrist
+  forearm: [0.026, 0.08],                   // radius, length (back from the wrist, −Y)
+  fingerRadius: 0.0085,
+  fingerX: [-0.027, -0.009, 0.009, 0.027],  // index, middle, ring, pinky
+  fingerLength: [0.072, 0.08, 0.075, 0.06],
+  thumbBase: [-0.036, 0.025],               // x, y
+  thumbRadius: 0.0095,
+  thumbLength: 0.055,
+  thumbAngleDeg: 40,                        // from +Y toward −X
+  segments: 6,                              // round segments of the fingers and forearm
+});
 
 // --- Fit burst (playFitBurst) ----------------------------------------------
 // Times in seconds from t = 0, the moment the stone is seated. Sizes in meters.
@@ -201,6 +328,11 @@ export const HUM_LOOP_GAIN = 0.25;          // hum_loop, looping after the surge
 export const HUM_LOOP_FADE_IN = 1.0;        // s, overlapping the end of the surge
 export const HUM_LOOP_STOP_FADE = 0.3;      // s, on reset or session end
 export const HUM_WEAR_SMOOTHING = 0.15;     // s time constant: hum fades while the left hand isn't tracked
+export const APPROACH_HUM_GAIN_MAX = 0.25;  // hum_loop at the pedestal glove, 0 → this with left-hand proximity
+export const APPROACH_HUM_SMOOTHING = 0.05; // s time constant
+export const APPROACH_HUM_STOP_FADE = 0.3;  // s, once the glove is worn (or reset)
+export const CLANK_GAIN = 0.9;              // wear_clank at WEAR_CLOSE_TIME
+export const CLANK_SOUND_TAIL = 1.0;        // s its panner lives after the clank
 // Fallback synthesis, used per layer when its file failed to load.
 export const SYNTH_CHARGE_FREQ_START = 300; // Hz, triangle…
 export const SYNTH_CHARGE_FREQ_END = 900;   // …rising over…
@@ -229,6 +361,13 @@ export const SYNTH_HUM_TREMOLO_DEPTH = 0.35;
 export const SYNTH_HUM_GAIN = 0.35;         // per sine
 export const SYNTH_SURGE_TIME = 3.0;        // s: boom + crackle + hum together…
 export const SYNTH_SURGE_GAIN = 1.6;        // …and louder
+export const SYNTH_CLANK_NOISE_TIME = 0.06; // s noise burst…
+export const SYNTH_CLANK_LOW = 1500;        // …through a 1.5–4 kHz bandpass (Hz)…
+export const SYNTH_CLANK_HIGH = 4000;
+export const SYNTH_CLANK_NOISE_GAIN = 0.7;
+export const SYNTH_CLANK_PING_FREQ = 220;   // …plus a sine ping (Hz)…
+export const SYNTH_CLANK_PING_TIME = 0.3;   // …decaying over this (s)
+export const SYNTH_CLANK_PING_GAIN = 0.6;
 
 // --- Debug ----------------------------------------------------------------
 // Per-frame held-stone distance log, asset load table, FPS readout.
@@ -239,6 +378,9 @@ export const FPS_TARGET = 72;               // readout turns red below this
 export const FPS_PANEL_WIDTH = 0.06;        // m: readout sprite on the glove…
 export const FPS_PANEL_OFFSET = [0, -0.07, -0.12]; // …at this glove-frame position (above the back of the cuff)
 export const JOINT_HELPER_SIZE = 0.02;      // m: axes drawn on each left-hand joint with ?debug&joints (red X, green Y, blue Z)
+export const DEBUG_HUD_INTERVAL = 0.1;      // s between debug HUD redraws
+export const DEBUG_HUD_OFFSET = [-0.14, -0.13, -0.5]; // head frame (m): lower left of the view
+export const DEBUG_HUD_FONT_SIZE = 0.009;   // m per em
 
 // --- Asset loading --------------------------------------------------------
 export const AUDIO_DECODE_SAMPLE_RATE = 48000; // Hz; the decoded buffers play in any AudioContext

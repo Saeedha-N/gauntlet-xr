@@ -27,3 +27,6 @@ export const STONE_DEFS = Object.freeze([
 
 /** Desktop test key that resets every stone. */
 export const DESKTOP_RESET_KEY = '0';
+
+/** Desktop test key that puts the glove on (from its pedestal) or takes it back to the pedestal. */
+export const DESKTOP_WEAR_KEY = 'w';

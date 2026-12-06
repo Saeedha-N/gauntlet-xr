@@ -22,7 +22,7 @@ export const VFX_TEXTURE_NAMES = Object.freeze([
 ]);
 
 /** Sounds. Any that fails to load is synthesized instead (audio/SynthFallbacks.js). */
-export const AUDIO_NAMES = Object.freeze(['charge', 'stone_click', 'impact_boom', 'crackle', 'hum_loop', 'complete_surge']);
+export const AUDIO_NAMES = Object.freeze(['charge', 'stone_click', 'impact_boom', 'crackle', 'hum_loop', 'complete_surge', 'wear_clank']);
 
 /**
  * @param {string} name A name from VFX_TEXTURE_NAMES.

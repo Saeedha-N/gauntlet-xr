@@ -1,5 +1,6 @@
 /**
- * @file The DEBUG flag, a debug logger and the DEBUG-only FPS readout.
+ * @file The DEBUG flag, a debug logger, and the DEBUG-only FPS readout and
+ * HUD (glove state and the equip conditions).
  *
  * DEBUG is on when DEBUG_DEFAULT is true or the page URL has ?debug.
  * DEBUG_JOINTS is on with ?debug&joints (axes on every left-hand joint).
@@ -7,7 +8,9 @@
 import * as THREE from 'three';
 import {
   DEBUG_DEFAULT, FPS_UPDATE_INTERVAL, FPS_TARGET, FPS_PANEL_WIDTH, FPS_PANEL_OFFSET,
+  DEBUG_HUD_INTERVAL, DEBUG_HUD_OFFSET, DEBUG_HUD_FONT_SIZE,
 } from '../config/constants.js';
+import { TextPanel } from '../ui/TextPanel.js';
 
 /** True when debug logging and the FPS readout are on. */
 export const DEBUG = DEBUG_DEFAULT || new URLSearchParams(location.search).has('debug');
@@ -86,6 +89,52 @@ export class FpsReadout {
     this.panel.removeFromParent();
     this.panel.material.dispose();
     this.texture.dispose();
+    this.el.remove();
+  }
+}
+
+const _hudPos = new THREE.Vector3();
+
+/**
+ * A few lines of debug text, head-locked at the lower left of the view (in
+ * the headset) and in a corner label on the desktop page. Redrawn every
+ * DEBUG_HUD_INTERVAL seconds.
+ */
+export class DebugHud {
+  /**
+   * @param {THREE.Scene} scene
+   * @param {() => string[]} getLines  The lines to show.
+   */
+  constructor(scene, getLines) {
+    this.getLines = getLines;
+    this.panel = new TextPanel(scene, { fontSize: DEBUG_HUD_FONT_SIZE, align: 'left', fontFamily: 'monospace', fadeTime: 0 });
+    this.el = document.createElement('pre');
+    this.el.style.cssText = 'position:fixed;top:28px;left:8px;margin:0;font:12px monospace;color:#fc8;background:#0008;padding:2px 6px';
+    document.body.appendChild(this.el);
+    this.since = -Infinity;
+  }
+
+  /**
+   * @param {number} now  Seconds, render loop clock.
+   * @param {number} dt   Seconds.
+   * @param {{ position: THREE.Vector3, quaternion: THREE.Quaternion }} head
+   */
+  update(now, dt, head) {
+    if (now - this.since >= DEBUG_HUD_INTERVAL) {
+      this.since = now;
+      const text = this.getLines().join('\n');
+      this.panel.setText(text);
+      this.el.textContent = text;
+    }
+    _hudPos.fromArray(DEBUG_HUD_OFFSET).applyQuaternion(head.quaternion).add(head.position);
+    this.panel.mesh.position.copy(_hudPos);
+    this.panel.mesh.quaternion.copy(head.quaternion);
+    this.panel.update(dt);
+  }
+
+  /** Remove the panel and the label. */
+  dispose() {
+    this.panel.dispose();
     this.el.remove();
   }
 }

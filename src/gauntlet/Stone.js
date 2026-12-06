@@ -93,7 +93,10 @@ export class Stone {
     this.charge = 0;
     this.seating = false;
     this.fitted = false;
-    for (const m of this.mats) m.material.emissiveIntensity = m.base;
+    for (const m of this.mats) {
+      m.material.emissiveIntensity = m.base;
+      m.material.opacity = 1; // it may have faded with the glove while seated
+    }
   }
 
   /** Start the ease-in move from where it is now into its socket. */

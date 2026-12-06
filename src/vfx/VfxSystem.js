@@ -2,8 +2,9 @@
  * @file Owns every visual effect: the sprite pool, arc lines, sparks, burst
  * light, white-out and the list of running effects (fit bursts, lightning
  * blasts, arc crawls).
- * Plays the fit burst on 'stone:fitted' and the complete surge on
- * 'gauntlet:complete'.
+ * Plays the fit burst on 'stone:fitted', the complete surge on
+ * 'gauntlet:complete' and the equip burst (at the cuff, WEAR_CLOSE_TIME later)
+ * on 'gauntlet:equip-start'.
  *
  * Per frame: beginFrame() → (stones and effects push sprites) → update(dt) → endFrame().
  * No post-processing: bloom is faked with additive glow sprites.
@@ -19,6 +20,7 @@ import { WhiteOut } from './WhiteOut.js';
 import { FitBurst } from './FitBurst.js';
 import { LightningBlast } from './LightningBlast.js';
 import { ArcCrawl } from './ArcCrawl.js';
+import { EquipBurst } from './EquipBurst.js';
 import { startCompleteSurge } from './CompleteSurge.js';
 
 export class VfxSystem {
@@ -43,6 +45,7 @@ export class VfxSystem {
     this.unsubscribe = [
       eventBus.on('stone:fitted', ({ stone }) => this.playFitBurst(stone)),
       eventBus.on('gauntlet:complete', ({ stones }) => this.playCompleteSurge(stones)),
+      eventBus.on('gauntlet:equip-start', () => this.addEffect(new EquipBurst(this.deps))),
     ];
   }
 

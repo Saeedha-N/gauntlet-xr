@@ -2,8 +2,9 @@
  * @file Synthesized stand-ins for each sound file, used per layer when its
  * file failed to load: a triangle riser (charge), a 3 ms high-passed noise
  * click, a sine-sweep boom with a noise attack, gated band-passed noise
- * (crackle), a detuned 55/110/330 Hz hum with tremolo, and all three together,
- * louder, for the complete surge.
+ * (crackle), a detuned 55/110/330 Hz hum with tremolo, all three together,
+ * louder, for the complete surge, and a metallic clank (band-passed noise
+ * burst plus a decaying sine ping) for the cuff closing.
  */
 import * as THREE from 'three';
 import {
@@ -13,6 +14,8 @@ import {
   SYNTH_CRACKLE_LOW, SYNTH_CRACKLE_HIGH, SYNTH_CRACKLE_TIME, SYNTH_CRACKLE_GATE_MIN, SYNTH_CRACKLE_GATE_MAX,
   SYNTH_HUM_FREQS, SYNTH_HUM_DETUNE, SYNTH_HUM_HIGH_FREQ, SYNTH_HUM_HIGH_GAIN, SYNTH_HUM_TREMOLO,
   SYNTH_HUM_TREMOLO_DEPTH, SYNTH_HUM_GAIN, SYNTH_SURGE_TIME, SYNTH_SURGE_GAIN, HUM_HIT_FADE,
+  SYNTH_CLANK_NOISE_TIME, SYNTH_CLANK_LOW, SYNTH_CLANK_HIGH, SYNTH_CLANK_NOISE_GAIN, SYNTH_CLANK_PING_FREQ,
+  SYNTH_CLANK_PING_TIME, SYNTH_CLANK_PING_GAIN,
 } from '../config/constants.js';
 
 /**
@@ -143,6 +146,30 @@ export function createSynthFallbacks(engine) {
     impact_boom: synthBoom,
     crackle: (t, rate, out) => synthCrackle(t, rate, out),
     hum_loop: (t, rate, out, loop) => synthHum(t, rate, out, loop),
+    wear_clank(t, rate, out) {
+      const ctx = engine.ctx;
+      const noise = noiseSource(t);
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      const center = Math.sqrt(SYNTH_CLANK_LOW * SYNTH_CLANK_HIGH);
+      bp.frequency.value = center * rate;
+      bp.Q.value = center / (SYNTH_CLANK_HIGH - SYNTH_CLANK_LOW);
+      const nEnv = ctx.createGain();
+      nEnv.gain.setValueAtTime(SYNTH_CLANK_NOISE_GAIN, t);
+      nEnv.gain.exponentialRampToValueAtTime(0.001, t + SYNTH_CLANK_NOISE_TIME);
+      noise.connect(bp).connect(nEnv).connect(out);
+      noise.stop(t + SYNTH_CLANK_NOISE_TIME + 0.02);
+      const ping = ctx.createOscillator();
+      ping.type = 'sine';
+      ping.frequency.value = SYNTH_CLANK_PING_FREQ * rate;
+      const pEnv = ctx.createGain();
+      pEnv.gain.setValueAtTime(SYNTH_CLANK_PING_GAIN, t);
+      pEnv.gain.exponentialRampToValueAtTime(0.001, t + SYNTH_CLANK_PING_TIME);
+      ping.connect(pEnv).connect(out);
+      ping.start(t);
+      ping.stop(t + SYNTH_CLANK_PING_TIME + 0.02);
+      return [noise, ping];
+    },
     complete_surge(t, rate, out) {
       const loud = engine.ctx.createGain();
       loud.gain.value = SYNTH_SURGE_GAIN;

@@ -1,6 +1,8 @@
 /**
- * @file Reads the right hand's thumb and index fingertips each XR frame (for
- * the pinch). The left hand, which wears the glove, is read by HandRig.
+ * @file Reads the right hand's thumb and index fingertips (for the pinch) and
+ * its wrist (the "Use your left hand" hint) each XR frame, and whether any
+ * input source is a hand at all (the controllers hint). The left hand, which
+ * wears the glove, is read by HandRig.
  *
  * three.js only draws hand meshes if an XRHandModelFactory model is attached
  * to renderer.xr.getHand(i). We don't, and hide the hand groups just in case
@@ -33,6 +35,12 @@ export class HandTracker {
     this.thumbTip = new THREE.Vector3();
     /** Right index fingertip, reference-space meters (valid when rightTracked). */
     this.indexTip = new THREE.Vector3();
+    /** True when the right wrist was tracked this frame. */
+    this.rightWristTracked = false;
+    /** Right wrist, reference-space meters (valid when rightWristTracked). */
+    this.rightWrist = new THREE.Vector3();
+    /** True while at least one input source is a tracked-hand source (false with controllers). */
+    this.handInputPresent = false;
   }
 
   /**
@@ -42,7 +50,16 @@ export class HandTracker {
    */
   update(dt, frame) {
     const refSpace = this.renderer.xr.getReferenceSpace();
+    this.handInputPresent = false;
+    for (const source of frame.session.inputSources) if (source.hand) this.handInputPresent = true;
     const right = findHand(frame.session, 'right');
+    const wrist = right && right.get('wrist');
+    const wristPose = wrist && frame.getJointPose(wrist, refSpace);
+    this.rightWristTracked = Boolean(wristPose);
+    if (wristPose) {
+      const w = wristPose.transform.position;
+      this.rightWrist.set(w.x, w.y, w.z);
+    }
     const thumb = right && right.get('thumb-tip');
     const index = right && right.get('index-finger-tip');
     const thumbPose = thumb && frame.getJointPose(thumb, refSpace);

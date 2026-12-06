@@ -4,12 +4,16 @@
  *   - fit ('stone:fitted'): click, a short master duck, then boom, crackle and
  *     a one-shot hum, pitched per stone, at the socket;
  *   - surge ('gauntlet:complete'): the surge sound, then a hum loop at the
- *     glove that fades while the left hand isn't tracked.
+ *     glove that fades while the left hand isn't tracked;
+ *   - approach: hum_loop at the glove on its pedestal, louder as the left hand
+ *     comes closer (WearController.humLevel), stopped once worn or reset;
+ *   - wear ('gauntlet:equip-start'): wear_clank at the cuff, WEAR_CLOSE_TIME later.
  */
 import {
   CHARGE_GAIN_MAX, CHARGE_LOOP, CHARGE_FADE, CHARGE_GAIN_SMOOTHING, CLICK_GAIN, DUCK_TIME, BOOM_GAIN,
   CRACKLE_GAIN, HUM_HIT_GAIN, HUM_HIT_FADE, FIT_SOUND_TAIL, SURGE_GAIN, HUM_LOOP_GAIN, HUM_LOOP_FADE_IN,
-  HUM_LOOP_STOP_FADE, HUM_WEAR_SMOOTHING, SYNTH_SURGE_TIME,
+  HUM_LOOP_STOP_FADE, HUM_WEAR_SMOOTHING, SYNTH_SURGE_TIME, APPROACH_HUM_GAIN_MAX, APPROACH_HUM_SMOOTHING,
+  APPROACH_HUM_STOP_FADE, CLANK_GAIN, CLANK_SOUND_TAIL, WEAR_CLOSE_TIME,
 } from '../config/constants.js';
 
 export class GauntletSounds {
@@ -18,17 +22,27 @@ export class GauntletSounds {
    * @param {import('./AudioEngine.js').AudioEngine} options.engine
    * @param {import('../gauntlet/StoneManager.js').StoneManager} options.stones  Read for the held stone's charge.
    * @param {import('../gauntlet/Gauntlet.js').Gauntlet} options.gauntlet       The hum follows it.
+   * @param {import('../gauntlet/WearController.js').WearController} options.wear  Read for the approach hum level.
    * @param {import('../core/EventBus.js').EventBus} options.eventBus
    */
-  constructor({ engine, stones, gauntlet, eventBus }) {
+  constructor({ engine, stones, gauntlet, wear, eventBus }) {
     this.engine = engine;
     this.stones = stones;
     this.gauntlet = gauntlet;
+    this.wear = wear;
+    this.approachVoice = null; // { layer, emitter } while the left hand approaches the pedestal glove
+    this.clank = null;         // the scheduled wear_clank layer
     this.chargeVoice = null; // { stone, emitter, layer } while a held stone is in range
     this.humVoice = null;    // { layer, gate, emitter, worn } after the complete surge
     this.unsubscribe = [
       eventBus.on('stone:fitted', ({ stone }) => this.playFit(stone)),
       eventBus.on('gauntlet:complete', () => this.playSurge()),
+      eventBus.on('gauntlet:equip-start', () => this.playClank()),
+      eventBus.on('gauntlet:worn', () => this.stopApproach()),
+      eventBus.on('gauntlet:reset', () => {
+        this.stopApproach();
+        this.stopHum(); // the glove hum lasts only while it is worn
+      }),
     ];
   }
 
@@ -42,6 +56,7 @@ export class GauntletSounds {
     if (!engine.ctx) return;
     engine.updateListener();
     this.updateCharge();
+    this.updateApproach();
     const hum = this.humVoice;
     if (hum && hum.worn !== gauntlet.visible) {
       // "For as long as the glove is worn": fade while the left hand is lost.
@@ -63,6 +78,36 @@ export class GauntletSounds {
       this.chargeVoice = { stone: target, emitter, layer: engine.playLayer('charge', emitter.panner, { gain: 0, loop: CHARGE_LOOP }) };
     }
     this.chargeVoice.layer.out.gain.setTargetAtTime(CHARGE_GAIN_MAX * target.charge, engine.ctx.currentTime, CHARGE_GAIN_SMOOTHING);
+  }
+
+  /** @private The approach hum follows WearController.humLevel until the glove is worn. */
+  updateApproach() {
+    const { engine, wear } = this;
+    if (wear.state === 'worn') return;
+    const level = wear.humLevel;
+    if (!this.approachVoice) {
+      if (level <= 0.001) return;
+      const emitter = engine.createEmitter(this.gauntlet.model, Infinity);
+      this.approachVoice = { emitter, layer: engine.playLayer('hum_loop', emitter.panner, { gain: 0, loop: true }) };
+    }
+    this.approachVoice.layer.out.gain.setTargetAtTime(APPROACH_HUM_GAIN_MAX * level, engine.ctx.currentTime, APPROACH_HUM_SMOOTHING);
+  }
+
+  /** @private */
+  stopApproach() {
+    if (!this.approachVoice || !this.engine.ctx) return;
+    this.approachVoice.layer.stop(APPROACH_HUM_STOP_FADE);
+    this.approachVoice.emitter.until = this.engine.ctx.currentTime + APPROACH_HUM_STOP_FADE + 0.1;
+    this.approachVoice = null;
+  }
+
+  /** @private The cuff closing: wear_clank at the cuff, WEAR_CLOSE_TIME after equip start. */
+  playClank() {
+    const { engine } = this;
+    if (!engine.ctx) return;
+    const when = engine.ctx.currentTime + WEAR_CLOSE_TIME;
+    const emitter = engine.createEmitter(this.gauntlet.cuff, WEAR_CLOSE_TIME + CLANK_SOUND_TAIL);
+    this.clank = engine.playLayer('wear_clank', emitter.panner, { when, gain: CLANK_GAIN });
   }
 
   /** @private */
@@ -116,7 +161,7 @@ export class GauntletSounds {
 
   /** @private */
   stopHum() {
-    if (!this.humVoice) return;
+    if (!this.humVoice || !this.engine.ctx) return;
     this.humVoice.layer.stop(HUM_LOOP_STOP_FADE);
     this.humVoice.emitter.until = this.engine.ctx.currentTime + HUM_LOOP_STOP_FADE + 0.1;
     this.humVoice = null;
@@ -127,6 +172,9 @@ export class GauntletSounds {
     if (!this.engine.ctx) return;
     this.stopCharge();
     this.stopHum();
+    this.stopApproach();
+    this.clank?.stop(0.02);
+    this.clank = null;
     this.engine.resetMaster();
   }
 

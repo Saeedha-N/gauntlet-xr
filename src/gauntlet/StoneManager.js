@@ -1,20 +1,22 @@
 /**
  * @file The six stones as a game system: taking them off the glove, scattering
- * them (around the user in AR, in a row on desktop), hover, grab and release,
- * shrink-to-fit and charge-up near the socket, auto-fit, the fitted glow, and
- * the complete surge once every stone is in.
+ * them (around the user in AR, clear of the glove pedestal; in a row on
+ * desktop), hover, grab and release, shrink-to-fit and charge-up near the
+ * socket, auto-fit, the fitted glow, and the complete surge once every stone
+ * is in. Stones can be grabbed at any time; shrink, charge and fit only happen
+ * while the glove is worn (`canFit`).
  *
  * Events emitted:
  *   'stone:grabbed' { stone }, 'stone:released' { stone }
  *   'stone:fitted' { stone }           when a stone has seated (burst VFX + sound)
  *   'gauntlet:complete' { stones }     COMPLETE_SURGE_DELAY after the last fit
- * Events handled: 'stone:fit-request' { name } (desktop keys).
+ * Events handled: 'stone:fit-request' { name } (desktop keys; ignored unless worn).
  */
 import * as THREE from 'three';
 import {
   GRAB_RADIUS, HOVER_RADIUS, HOVER_SCALE, HOVER_EMISSIVE_BOOST,
   SCATTER_MIN_RADIUS, SCATTER_MAX_RADIUS, SCATTER_ARC_DEG, SCATTER_JITTER,
-  STONE_HEIGHT, PEDESTAL_GAP, ASSUMED_EYE_HEIGHT,
+  STONE_HEIGHT, PEDESTAL_GAP, STONE_PEDESTAL_CLEARANCE,
   DISPLAY_SCALE_FREE, FIT_SHRINK_DISTANCE, FIT_SNAP_DISTANCE, FREE_EASE_RATE,
   CHARGE_EMISSIVE_MAX, CHARGE_RING_SIZE_MIN, CHARGE_RING_SIZE_MAX, CHARGE_RING_OPACITY_MAX,
   GLOW_SIZE_RATIO, GLOW_OPACITY, GLOW_PULSE_DEPTH, GLOW_PULSE_PERIOD, GLOW_FADE_IN,
@@ -40,9 +42,11 @@ export class StoneManager {
    * @param {import('../vfx/SpritePool.js').SpritePool} options.sprites  For the charge ring and fitted glow.
    * @param {import('../core/EventBus.js').EventBus} options.eventBus
    * @param {{ now: number }} options.clock  Render loop clock, seconds.
+   * @param {() => boolean} options.canFit  True while the glove is worn (shrink, charge and fit only then).
    */
-  constructor({ scene, gauntlet, sprites, eventBus, clock }) {
+  constructor({ scene, gauntlet, sprites, eventBus, clock, canFit }) {
     this.gauntlet = gauntlet;
+    this.canFit = canFit;
     this.sprites = sprites;
     this.eventBus = eventBus;
     this.clock = clock;
@@ -54,8 +58,6 @@ export class StoneManager {
     scene.add(this.root);
     /** @type {Stone[]} */
     this.stones = [];
-    /** False until the stones have been scattered around the user in this AR session. */
-    this.stonesPlaced = false;
     /** @type {Stone|null} The stone in the right-hand pinch. */
     this.heldStone = null;
     /** @type {Stone|null} The stone the right index fingertip is near. */
@@ -66,7 +68,7 @@ export class StoneManager {
     this.surgePulseStart = -Infinity;
     this.offFitRequest = eventBus.on('stone:fit-request', ({ name }) => {
       const s = this.stoneByName(name);
-      if (s) this.beginSeat(s); // seats it, then plays the burst
+      if (s && this.canFit()) this.beginSeat(s); // seats it, then plays the burst
     });
   }
 
@@ -132,24 +134,13 @@ export class StoneManager {
 
   /**
    * Spread the stones evenly over an arc in front of and beside the user, at a
-   * random distance each. Even spacing plus limited jitter keeps them apart.
-   * @param {XRFrame} frame
-   * @param {XRReferenceSpace} refSpace
-   * @param {boolean} usingFloor  True if refSpace is 'local-floor' (floor at y = 0).
-   * @returns {boolean} False if the viewer pose isn't available yet (try again next frame).
+   * random distance each. Even spacing plus limited jitter keeps them apart;
+   * any that lands within STONE_PEDESTAL_CLEARANCE of the glove pedestal is
+   * pushed straight away from it.
+   * @param {import('../utils/placement.js').Placement} placement
+   * @param {THREE.Vector3} avoid  The glove pedestal's floor point.
    */
-  placeInRoom(frame, refSpace, usingFloor) {
-    const viewer = frame.getViewerPose(refSpace);
-    if (!viewer) return false;
-    const { position: p, orientation: o } = viewer.transform;
-
-    const forward = new THREE.Vector3(0, 0, -1)
-      .applyQuaternion(new THREE.Quaternion(o.x, o.y, o.z, o.w));
-    forward.y = 0;
-    if (forward.lengthSq() < 1e-6) forward.set(0, 0, -1); // looking straight up or down
-    forward.normalize();
-
-    const floorY = usingFloor ? 0 : p.y - ASSUMED_EYE_HEIGHT;
+  placeInRoom({ head: p, forward, floorY }, avoid) {
     const arc = THREE.MathUtils.degToRad(SCATTER_ARC_DEG);
     const order = shuffled(this.stones);
     const step = order.length > 1 ? arc / (order.length - 1) : 0;
@@ -161,12 +152,18 @@ export class StoneManager {
       const radius = THREE.MathUtils.randFloat(SCATTER_MIN_RADIUS, SCATTER_MAX_RADIUS);
       const dir = forward.clone().applyAxisAngle(UP, angle);
       s.home.set(p.x + dir.x * radius, floorY + STONE_HEIGHT, p.z + dir.z * radius);
+      _v.set(s.home.x - avoid.x, 0, s.home.z - avoid.z);
+      if (_v.lengthSq() < STONE_PEDESTAL_CLEARANCE ** 2) {
+        if (_v.lengthSq() < 1e-6) _v.copy(forward);
+        _v.setLength(STONE_PEDESTAL_CLEARANCE);
+        s.home.x = avoid.x + _v.x;
+        s.home.z = avoid.z + _v.z;
+      }
       s.pedestal.position.set(s.home.x, floorY + PEDESTAL_HEIGHT / 2, s.home.z);
       s.pedestal.visible = true;
     });
     this.returnHome();
     this.root.visible = true;
-    return true;
   }
 
   /** Desktop preview: a row of stones above the spinning glove, no pedestals. */
@@ -288,6 +285,7 @@ export class StoneManager {
       if (DEBUG) console.log(`[fit] ${s.name}: no matching socket`);
       return;
     }
+    if (!this.canFit()) return; // the glove isn't worn yet: carry it, nothing more
     if (!this.gauntlet.visible) {
       if (DEBUG) console.log(`[fit] ${s.name}: glove not tracked`);
       return;
