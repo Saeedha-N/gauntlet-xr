@@ -8,7 +8,9 @@
  *   bone.matrix = inverse(bone.parent.matrixWorld) · joint.matrixWorld · jointToBone
  *
  * then decomposed into the bone's position, quaternion and scale. A joint with
- * no pose this frame keeps its bone's last pose. The glove frame (the model
+ * no pose this frame keeps its bone's last pose. The four finger metacarpals
+ * are the exception (WRIST_RIGID_BONES): they stay in their bind pose against
+ * the wrist. The glove frame (the model
  * root, which the forearm effects, the hum and the FPS readout use) follows the
  * wrist joint, placed so the wrist bone lands exactly on it; without a wrist
  * pose the glove is hidden.
@@ -28,6 +30,19 @@ import { DEBUG_JOINTS, debugLog } from '../utils/debug.js';
 const RIG_NAME = 'Glove_Rig';
 const WRIST = 'wrist';
 const DIRECTION_JOINT = 'middle-finger-metacarpal'; // straight up the hand from the wrist
+/**
+ * Bones that keep their bind pose against the wrist instead of following their
+ * joints. The knuckle mounts (and the Power, Space, Reality and Soul stones
+ * seated in them) ride these bones, while the back-of-hand shell and the gold
+ * strands around the mounts are skinned to the wrist. Tracked, any difference
+ * between the wearer's metacarpals and the rig's sank the mounts into that
+ * shell and hid the stones. Real finger metacarpals hardly move against the
+ * wrist, so holding them loses nothing. (The thumb metacarpal does move, so
+ * it stays tracked.)
+ */
+const WRIST_RIGID_BONES = new Set([
+  'index-finger-metacarpal', 'middle-finger-metacarpal', 'ring-finger-metacarpal', 'pinky-finger-metacarpal',
+]);
 const _m = new THREE.Matrix4();
 const _parentInverse = new THREE.Matrix4();
 const _v = new THREE.Vector3();
@@ -147,6 +162,7 @@ export class HandRig {
     this.gauntlet.updateMatrixWorld(); // the bones' parents, for this frame
 
     for (const b of this.bones) {
+      if (WRIST_RIGID_BONES.has(b.name)) continue; // bind pose, rigid with the wrist (see above)
       const joint = hand.joints[b.name];
       if (!joint || !joint.visible) continue; // no pose this frame: keep the last one
       _parentInverse.copy(b.bone.parent.matrixWorld).invert();

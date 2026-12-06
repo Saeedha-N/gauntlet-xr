@@ -194,6 +194,7 @@ Each XR frame, `HandRig.update`:
 1. If the left wrist joint has no pose, hides the glove (`Gauntlet.setXRPose(null)`) and stops.
 2. Places the model root so the wrist bone lands on the wrist joint: `wristJoint · jointToBone · inverse(wristBindPose)`. Anything parented to the model root (FPS readout, hum emitter) rides along.
 3. For every bone whose joint has a pose this frame: `bone.matrix = inverse(bone.parent.matrixWorld) · joint.matrixWorld · jointToBone`, decomposed into position, quaternion and scale. A joint without a pose keeps its bone's last pose.
+4. Skips the index, middle, ring and pinky metacarpals (`WRIST_RIGID_BONES`): they stay in their bind pose, rigid with the wrist. Their knuckle mounts hold the Power, Space, Reality and Soul stones, but the back-of-hand shell and the gold strands around them are skinned to `wrist`. If these bones were tracked, any difference between the wearer's metacarpals and the rig's would sink the mounts into the shell and hide those stones. Real finger metacarpals barely move against the wrist; the thumb metacarpal does, so it stays tracked.
 
 `jointToBone` turns WebXR joint axes into the rig's bone axes:
 - **WebXR joints:** −Z along the bone toward the fingertip, +Y out of the back of the hand.
