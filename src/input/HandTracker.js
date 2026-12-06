@@ -1,9 +1,10 @@
 /**
- * @file Reads WebXR hand-tracking joints each XR frame: the left wrist pose
- * (where the glove sits) and the right thumb and index fingertips (pinch).
+ * @file Reads the right hand's thumb and index fingertips each XR frame (for
+ * the pinch). The left hand, which wears the glove, is read by HandRig.
  *
  * three.js only draws hand meshes if an XRHandModelFactory model is attached
- * to renderer.xr.getHand(i). We don't, and hide the hand groups just in case.
+ * to renderer.xr.getHand(i). We don't, and hide the hand groups just in case
+ * (HandRig shows the left one's joint axes with ?debug&joints).
  */
 import * as THREE from 'three';
 
@@ -26,8 +27,6 @@ export class HandTracker {
   constructor(renderer) {
     this.renderer = renderer;
     for (let i = 0; i < 2; i++) renderer.xr.getHand(i).visible = false;
-    /** @type {XRJointPose|null} Left wrist joint pose this frame, or null when untracked. */
-    this.leftWristPose = null;
     /** True when both right fingertips were tracked this frame. */
     this.rightTracked = false;
     /** Right thumb tip, reference-space meters (valid when rightTracked). */
@@ -43,10 +42,6 @@ export class HandTracker {
    */
   update(dt, frame) {
     const refSpace = this.renderer.xr.getReferenceSpace();
-    const left = findHand(frame.session, 'left');
-    const wrist = left && left.get('wrist');
-    this.leftWristPose = (wrist && frame.getJointPose(wrist, refSpace)) || null;
-
     const right = findHand(frame.session, 'right');
     const thumb = right && right.get('thumb-tip');
     const index = right && right.get('index-finger-tip');

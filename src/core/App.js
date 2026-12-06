@@ -15,6 +15,7 @@ import { HandTracker } from '../input/HandTracker.js';
 import { PinchDetector } from '../input/PinchDetector.js';
 import { DesktopControls } from '../input/DesktopControls.js';
 import { Gauntlet } from '../gauntlet/Gauntlet.js';
+import { HandRig } from '../gauntlet/HandRig.js';
 import { StoneManager } from '../gauntlet/StoneManager.js';
 import { SpritePool } from '../vfx/SpritePool.js';
 import { VfxSystem } from '../vfx/VfxSystem.js';
@@ -72,6 +73,7 @@ export class App {
     this.stones = new StoneManager({ scene, gauntlet: this.gauntlet, sprites: this.sprites, eventBus, clock: this.clock });
     this.vfx = new VfxSystem({ scene, clock: this.clock, gauntlet: this.gauntlet, sprites: this.sprites, eventBus });
     this.hands = new HandTracker(renderer);
+    this.handRig = new HandRig({ renderer, scene, gauntlet: this.gauntlet });
     this.pinch = new PinchDetector();
     this.audio = new AudioEngine({ buffers: this.assets.audioBuffers, camera, eventBus });
     this.sounds = new GauntletSounds({ engine: this.audio, stones: this.stones, gauntlet: this.gauntlet, eventBus });
@@ -88,6 +90,7 @@ export class App {
       eventBus.on('xr:session-end', () => {
         this.resetAll();
         this.pinch.reset();
+        this.handRig.reset(); // bind pose for the desktop preview
         this.stones.stonesPlaced = false;
         this.stones.placeDesktop(); // back to the desktop preview; re-scattered around you on the next session
       }),
@@ -111,6 +114,7 @@ export class App {
       await this.assets.load({
         onModel: (model) => {
           this.gauntlet.attachModel(model);
+          this.handRig.setUp(model);
           this.stones.setUp(model);
         },
       });
@@ -130,7 +134,7 @@ export class App {
     this.vfx.init(this.assets.textures);
     this.gauntlet.surface.sample(
       this.gauntlet.model,
-      this.stones.stones.filter((s) => s.socketLocal).map((s) => ({ position: s.socketLocal, normal: s.seatNormal })),
+      this.stones.stones.filter((s) => s.socket).map((s) => ({ object: s.socket, position: new THREE.Vector3(), normal: s.seatNormalLocal })),
     );
     if (DEBUG) {
       this.fps = new FpsReadout({
@@ -175,8 +179,8 @@ export class App {
     const dt = clock.dt;
 
     if (frame) {
-      this.hands.update(dt, frame);
-      gauntlet.setWristPose(this.hands.leftWristPose);
+      this.hands.update(dt, frame);    // right fingertips
+      this.handRig.update(dt, frame);  // left hand: glove frame and every bone (or hides the glove)
       if (!stones.stonesPlaced) {
         stones.stonesPlaced = stones.placeInRoom(frame, this.renderer.xr.getReferenceSpace(), this.xrSession.usingFloor);
       }
@@ -184,8 +188,8 @@ export class App {
     } else {
       gauntlet.updatePreview(time);
     }
-    // Effects read socket and glove positions, so bring the glove's world
-    // matrices up to date with this frame's wrist pose first.
+    // Effects and sounds read socket, bone and glove positions, so bring the
+    // glove's world matrices up to date with this frame's hand pose first.
     gauntlet.updateMatrixWorld();
 
     if (this.ready) {
@@ -223,6 +227,7 @@ export class App {
     this.vfx.dispose();
     this.stones.dispose();
     this.hands.dispose();
+    this.handRig.dispose();
     this.fps?.dispose();
     this.gauntlet.dispose();
     this.eventBus.dispose();

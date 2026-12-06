@@ -16,22 +16,22 @@ export class Stone {
    * @param {object} options
    * @param {import('../config/stones.js').StoneDef} options.def
    * @param {THREE.Object3D} options.object          The stone mesh (taken off the glove).
-   * @param {THREE.Object3D|null} options.socket     Its socket on the glove, or null if it has none.
-   * @param {THREE.Vector3|null} options.socketLocal Socket position in the glove frame.
-   * @param {THREE.Vector3} options.seatNormal       Direction the stone's table faces when seated (glove frame).
+   * @param {THREE.Object3D|null} options.socket     Its socket on the glove (it rides on a bone), or null if it has none.
+   * @param {THREE.Vector3|null} options.socketLocal Socket position in the glove frame, bind pose.
+   * @param {THREE.Vector3} options.seatNormalLocal  Direction the stone's table faces when seated, in the socket's frame.
    * @param {THREE.Quaternion} options.restQuat      Free orientation: table facing up.
    * @param {{ material: THREE.MeshStandardMaterial, base: number }[]} options.mats  Materials and their base emissive intensity.
    * @param {number} options.radius                  Bounding radius at model scale, meters.
    * @param {THREE.Mesh} options.pedestal
    */
-  constructor({ def, object, socket, socketLocal, seatNormal, restQuat, mats, radius, pedestal }) {
+  constructor({ def, object, socket, socketLocal, seatNormalLocal, restQuat, mats, radius, pedestal }) {
     this.name = def.name;
     this.tint = new THREE.Color(def.tint);
     this.playbackRate = def.playbackRate;
     this.object = object;
     this.socket = socket;
     this.socketLocal = socketLocal;
-    this.seatNormal = seatNormal;
+    this.seatNormalLocal = seatNormalLocal;
     this.restQuat = restQuat;
     this.mats = mats;
     this.radius = radius;
@@ -61,6 +61,15 @@ export class Stone {
    */
   socketPose(pos, quat) {
     this.socket.matrixWorld.decompose(pos, quat, _scale);
+  }
+
+  /**
+   * The seat normal where the socket is now (it turns with its bone).
+   * @param {THREE.Vector3} out
+   * @returns {THREE.Vector3} out: world direction the seated stone's table faces.
+   */
+  seatNormalWorld(out) {
+    return out.copy(this.seatNormalLocal).transformDirection(this.socket.matrixWorld);
   }
 
   /**

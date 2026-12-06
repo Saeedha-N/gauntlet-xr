@@ -88,8 +88,8 @@ export class FitBurst {
 
   /** @private Sparks: outward from the socket and downward, light gravity. */
   spawnSparks() {
-    const { gauntlet, sparks } = this.deps;
-    _bn.copy(this.s.seatNormal).transformDirection(gauntlet.model.matrixWorld);
+    const { sparks } = this.deps;
+    this.s.seatNormalWorld(_bn);
     for (let i = 0; i < SPARK_COUNT; i++) {
       _bv.randomDirection().addScaledVector(_bn, SPARK_OUTWARD);
       _bv.y -= SPARK_DOWNWARD;

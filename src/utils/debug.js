@@ -2,6 +2,7 @@
  * @file The DEBUG flag, a debug logger and the DEBUG-only FPS readout.
  *
  * DEBUG is on when DEBUG_DEFAULT is true or the page URL has ?debug.
+ * DEBUG_JOINTS is on with ?debug&joints (axes on every left-hand joint).
  */
 import * as THREE from 'three';
 import {
@@ -10,6 +11,9 @@ import {
 
 /** True when debug logging and the FPS readout are on. */
 export const DEBUG = DEBUG_DEFAULT || new URLSearchParams(location.search).has('debug');
+
+/** True with ?debug&joints: HandRig draws small axes on each tracked left-hand joint. */
+export const DEBUG_JOINTS = DEBUG && new URLSearchParams(location.search).has('joints');
 
 /**
  * console.log, but only when DEBUG is on. For per-frame logs, test DEBUG first

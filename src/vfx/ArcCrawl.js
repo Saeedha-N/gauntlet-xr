@@ -180,7 +180,7 @@ export class ArcCrawl {
   buildArc(src, endIndex) {
     const { gauntlet } = this.deps;
     src.socketPose(_cb, _cq);
-    _cn.copy(src.seatNormal).transformDirection(gauntlet.model.matrixWorld);
+    src.seatNormalWorld(_cn);
     _cb.addScaledVector(_cn, SURFACE_LIFT);
     gauntlet.surface.point(endIndex, _cm, _ar);
     _cn.add(_ar).normalize(); // bulge direction: between the two surface normals

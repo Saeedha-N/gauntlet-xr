@@ -238,6 +238,7 @@ export const FPS_UPDATE_INTERVAL = 0.5;     // s between FPS readout updates (DE
 export const FPS_TARGET = 72;               // readout turns red below this
 export const FPS_PANEL_WIDTH = 0.06;        // m: readout sprite on the glove…
 export const FPS_PANEL_OFFSET = [0, -0.07, -0.12]; // …at this glove-frame position (above the back of the cuff)
+export const JOINT_HELPER_SIZE = 0.02;      // m: axes drawn on each left-hand joint with ?debug&joints (red X, green Y, blue Z)
 
 // --- Asset loading --------------------------------------------------------
 export const AUDIO_DECODE_SAMPLE_RATE = 48000; // Hz; the decoded buffers play in any AudioContext

@@ -1,58 +1,107 @@
 /**
  * @file Points on the glove's surface for the arc-crawl effects, sampled once
  * from Gauntlet_Body's vertices on the back-of-hand side (where the wearer
- * sees them), stored in the glove's own frame and moved with it each frame.
+ * sees them). Each point rides on the bone that weighs most on its vertex
+ * (rigidly, in that bone's frame), so the crackle follows the fingers. The
+ * bind-pose glove-frame positions are kept for "near the socket" lookups.
  */
 import * as THREE from 'three';
 import { SURFACE_SAMPLES, SURFACE_BACK_MIN, SURFACE_LIFT } from '../config/constants.js';
+
+const _skinIndex = new THREE.Vector4();
+const _skinWeight = new THREE.Vector4();
+
+/**
+ * @typedef {object} SurfaceFallbackPoint  Used when the model has no Gauntlet_Body.
+ * @property {THREE.Object3D} object    What the point rides on (a socket).
+ * @property {THREE.Vector3} position   In object's frame, meters.
+ * @property {THREE.Vector3} normal     In object's frame.
+ */
+
+/** @returns {number} Index of the bone that weighs most on vertex i. */
+function dominantBone(skinIndex, skinWeight, i) {
+  _skinIndex.fromBufferAttribute(skinIndex, i);
+  _skinWeight.fromBufferAttribute(skinWeight, i);
+  let best = 0;
+  for (let c = 1; c < 4; c++) if (_skinWeight.getComponent(c) > _skinWeight.getComponent(best)) best = c;
+  return _skinIndex.getComponent(best);
+}
 
 export class GloveSurface {
   constructor() {
     /** Number of sampled points. */
     this.count = 0;
-    this.positions = new Float32Array(SURFACE_SAMPLES * 3); // glove frame, meters
-    this.normals = new Float32Array(SURFACE_SAMPLES * 3);   // glove frame
-    /** @type {THREE.Object3D|null} */
-    this.model = null;
+    /** Bind-pose positions in the glove frame, meters (for indexNear). */
+    this.positions = new Float32Array(SURFACE_SAMPLES * 3);
+    /** Position and normal of each point in its anchor's frame. */
+    this.localPositions = new Float32Array(SURFACE_SAMPLES * 3);
+    this.localNormals = new Float32Array(SURFACE_SAMPLES * 3);
+    /** @type {THREE.Object3D[]} What each point rides on: a bone (or the mesh, or a socket). */
+    this.anchors = [];
   }
 
   /**
-   * Sample the surface. If the model has no Gauntlet_Body mesh, the given
-   * fallback points (the sockets) are used instead.
+   * Sample the surface. Call with the glove in its bind pose. If the model has
+   * no Gauntlet_Body mesh, the fallback points (the sockets) are used instead.
    * @param {THREE.Object3D} model  The glove root (gltf.scene).
-   * @param {{ position: THREE.Vector3, normal: THREE.Vector3 }[]} fallbackPoints  Glove-frame points.
+   * @param {SurfaceFallbackPoint[]} fallbackPoints
    */
   sample(model, fallbackPoints) {
-    this.model = model;
     let mesh = null;
     model.getObjectByName('Gauntlet_Body')?.traverse((o) => { if (o.isMesh && !mesh) mesh = o; });
+    model.updateWorldMatrix(true, true);
+    const modelInverse = model.matrixWorld.clone().invert();
     const p = new THREE.Vector3();
     const n = new THREE.Vector3();
+    const gn = new THREE.Vector3();
     if (mesh && mesh.geometry.attributes.normal) {
-      model.updateMatrixWorld(true);
-      const toGlove = model.matrixWorld.clone().invert().multiply(mesh.matrixWorld);
-      const normalToGlove = new THREE.Matrix3().getNormalMatrix(toGlove);
-      const posA = mesh.geometry.attributes.position;
-      const nrmA = mesh.geometry.attributes.normal;
+      const { position: posA, normal: nrmA, skinIndex, skinWeight } = mesh.geometry.attributes;
+      const skinned = Boolean(mesh.isSkinnedMesh && skinIndex && skinWeight);
+      // Per anchor: vertex → anchor frame (the skinning transform at bind) and anchor → glove frame.
+      const frames = new Map();
+      const frameFor = (boneIndex) => {
+        let f = frames.get(boneIndex);
+        if (f) return f;
+        const anchor = skinned ? mesh.skeleton.bones[boneIndex] : mesh;
+        const toAnchor = skinned
+          ? new THREE.Matrix4().multiplyMatrices(mesh.skeleton.boneInverses[boneIndex], mesh.bindMatrix)
+          : new THREE.Matrix4();
+        const anchorToGlove = modelInverse.clone().multiply(anchor.matrixWorld);
+        f = {
+          anchor, toAnchor, anchorToGlove,
+          toAnchorN: new THREE.Matrix3().getNormalMatrix(toAnchor),
+          anchorToGloveN: new THREE.Matrix3().getNormalMatrix(anchorToGlove),
+        };
+        frames.set(boneIndex, f);
+        return f;
+      };
       for (let tries = 0; this.count < SURFACE_SAMPLES && tries < SURFACE_SAMPLES * 100; tries++) {
         const i = Math.floor(Math.random() * posA.count);
-        n.fromBufferAttribute(nrmA, i).applyMatrix3(normalToGlove).normalize();
-        if (-n.z < SURFACE_BACK_MIN) continue; // glove −Z is the back of the hand
-        p.fromBufferAttribute(posA, i).applyMatrix4(toGlove).addScaledVector(n, SURFACE_LIFT);
-        p.toArray(this.positions, this.count * 3);
-        n.toArray(this.normals, this.count * 3);
-        this.count++;
+        const f = frameFor(skinned ? dominantBone(skinIndex, skinWeight, i) : 0);
+        n.fromBufferAttribute(nrmA, i).applyMatrix3(f.toAnchorN).normalize();
+        gn.copy(n).applyMatrix3(f.anchorToGloveN).normalize();
+        if (-gn.z < SURFACE_BACK_MIN) continue; // glove −Z is the back of the hand
+        p.fromBufferAttribute(posA, i).applyMatrix4(f.toAnchor).addScaledVector(n, SURFACE_LIFT);
+        this.store(f.anchor, p, n, f.anchorToGlove);
       }
     }
     if (!this.count) {
       console.warn('Gauntlet_Body not found: the arc crawl uses the socket positions only.');
       for (const fp of fallbackPoints) {
         if (this.count >= SURFACE_SAMPLES) continue;
-        fp.position.toArray(this.positions, this.count * 3);
-        fp.normal.toArray(this.normals, this.count * 3);
-        this.count++;
+        this.store(fp.object, fp.position, fp.normal, modelInverse.clone().multiply(fp.object.matrixWorld));
       }
     }
+  }
+
+  /** @private Add a point: position and normal in anchor's frame; anchorToGlove at bind. */
+  store(anchor, position, normal, anchorToGlove) {
+    const k = this.count * 3;
+    position.toArray(this.localPositions, k);
+    normal.toArray(this.localNormals, k);
+    position.clone().applyMatrix4(anchorToGlove).toArray(this.positions, k);
+    this.anchors[this.count] = anchor;
+    this.count++;
   }
 
   /** @returns {number} A random point index. */
@@ -61,7 +110,8 @@ export class GloveSurface {
   }
 
   /**
-   * A random point no farther than `reach` from `local`, or the nearest of 24 tries.
+   * A random point no farther than `reach` from `local` (both in the bind
+   * pose), or the nearest of 24 tries.
    * @param {THREE.Vector3} local  Glove-frame position, meters.
    * @param {number} reach         Meters.
    * @returns {number} Point index.
@@ -82,15 +132,16 @@ export class GloveSurface {
   }
 
   /**
-   * World position (and optionally normal) of point i, with the glove where it is now.
+   * World position (and optionally normal) of point i, with its bone where it is now.
    * @param {number} i
    * @param {THREE.Vector3} out
    * @param {THREE.Vector3} [outNormal]
    * @returns {THREE.Vector3} out
    */
   point(i, out, outNormal) {
-    out.fromArray(this.positions, i * 3).applyMatrix4(this.model.matrixWorld);
-    if (outNormal) outNormal.fromArray(this.normals, i * 3).transformDirection(this.model.matrixWorld);
+    const m = this.anchors[i].matrixWorld;
+    out.fromArray(this.localPositions, i * 3).applyMatrix4(m);
+    if (outNormal) outNormal.fromArray(this.localNormals, i * 3).transformDirection(m);
     return out;
   }
 }

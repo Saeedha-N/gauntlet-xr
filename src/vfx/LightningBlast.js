@@ -46,7 +46,7 @@ export class LightningBlast {
     this.start = deps.clock.now + BURST_START;
     this.color = new THREE.Color().copy(stone.tint).lerp(WHITE, BLAST_WHITE_MIX);
     this.bolts = Array.from({ length: randInt(BLAST_BOLTS_MIN, BLAST_BOLTS_MAX) }, () => ({
-      dir: new THREE.Vector3(),      // glove frame, so the bolts move with the hand
+      dir: new THREE.Vector3(),      // socket frame, so the bolts move with the socket's bone
       forkDir: new THREE.Vector3(),
       len: 0,
       fork: false,
@@ -57,7 +57,7 @@ export class LightningBlast {
 
   /** @private New direction, length and fork for a bolt: away from the glove, around the seat normal. */
   redirect(b, now) {
-    b.dir.randomDirection().addScaledVector(this.s.seatNormal, BLAST_OUTWARD).normalize();
+    b.dir.randomDirection().addScaledVector(this.s.seatNormalLocal, BLAST_OUTWARD).normalize();
     b.len = THREE.MathUtils.randFloat(BLAST_LENGTH_MIN, BLAST_LENGTH_MAX);
     b.fork = Math.random() < BLAST_FORK_CHANCE;
     b.forkAt = randInt(2, ARC_SEGMENTS - 3);
@@ -74,7 +74,7 @@ export class LightningBlast {
     const t = clock.now - this.start;
     if (t > BLAST_DURATION) return false;
     if (t < 0 || !gauntlet.visible) return true; // nothing to anchor it to while the glove is lost
-    const toWorld = gauntlet.model.matrixWorld;
+    const toWorld = this.s.socket.matrixWorld;
     this.s.socketPose(_p, _q);
     const grow = easeOut(clamp01(t / BLAST_GROW_TIME));
     const fade = (1 - t / BLAST_DURATION) ** 1.5; // brightest at once, then dies away

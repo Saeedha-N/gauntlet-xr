@@ -1,7 +1,7 @@
 # Architecture
 
 Gauntlet XR is a WebXR (immersive-ar) page.
-- The armored glove follows your **left** wrist.
+- The armored glove is a skinned mesh worn on your **left** hand: every finger bone follows the hand-tracking joints.
 - Six stones sit around the room. You **pinch** them with your right hand and carry them to their sockets.
 - When a stone gets close it shrinks, charges and snaps into place, with a fit burst (light, arcs, sparks, sound).
 - When all six are seated, the whole glove surges.
@@ -36,7 +36,7 @@ docs/                 this file
 |---|---|
 | `constants.js` | Every tunable number, as `UPPER_SNAKE_CASE` exports grouped by system (hand input, stones, desktop row, fit burst, arc crawl, surge, audio, synth, debug, VFX renderer). Change behaviour here. |
 | `stones.js` | `STONE_DEFS`, one row per stone: mesh name, socket name, tint, fit-sound playback rate, desktop key. Also `DESKTOP_RESET_KEY`. |
-| `assets.js` | `MODEL_URL`, the VFX texture and audio names, and `textureUrl()` / `soundUrl()`, all relative. |
+| `assets.js` | `MODEL_URL` (the rigged glove, `assets/models/gauntlet_rigged.glb`), the VFX texture and audio names, and `textureUrl()` / `soundUrl()`, all relative. |
 
 ### core/
 
@@ -51,7 +51,7 @@ docs/                 this file
 
 | File | Responsibility |
 |---|---|
-| `HandTracker.js` | Each XR frame, reads the left wrist pose and the right thumb and index tips from the hand joints. |
+| `HandTracker.js` | Each XR frame, reads the right thumb and index tips (for the pinch). The left hand is read by `HandRig`. |
 | `PinchDetector.js` | Thumb–index distance with hysteresis (start and end thresholds). Returns `'start'` or `'end'` on a transition, and exposes the pinch midpoint. |
 | `DesktopControls.js` | Keys `1`–`6` fit a stone (see `STONE_DEFS[].desktopKey`); `0` resets. Desktop only, so the effects can be checked without a headset. |
 
@@ -59,9 +59,10 @@ docs/                 this file
 
 | File | Responsibility |
 |---|---|
-| `Gauntlet.js` | The glove anchor. Applies the wrist-joint correction in XR, or the slow spinning preview on desktop. Provides socket lookup, forearm point and direction, and the glove surface. |
-| `GloveSurface.js` | Points and normals sampled once from the body mesh. The effects use them to crawl arcs across the metal. |
-| `Stone.js` | One stone: home pose, socket, display scale, charge, and the seat animation (`startSeat`, `updateSeat`, `seat`). |
+| `Gauntlet.js` | The glove's model root (`anchor`): placed by `HandRig` in XR (`setXRPose`), or the slow spinning bind-pose preview on desktop. Finds the wrist bone and keeps `wristFrame`, the glove frame carried by it. Provides socket lookup, the forearm line (from the wrist bone) and the glove surface. Turns off frustum culling on the skinned mesh. |
+| `HandRig.js` | Drives the skeleton from WebXR hand tracking: maps each bone of `Glove_Rig` to the left-hand joint with the same name (`renderer.xr.getHand`) and poses it every XR frame. See *Skinned glove* below. Also the `?debug&joints` axes. |
+| `GloveSurface.js` | Points and normals sampled once (bind pose) from the body mesh, each pinned to the bone that weighs most on its vertex, so they follow the fingers. The effects use them to crawl arcs across the metal. |
+| `Stone.js` | One stone: home pose, socket (on a bone), seat normal in the socket's frame (`seatNormalWorld()`), display scale, charge, and the seat animation (`startSeat`, `updateSeat`, `seat`). |
 | `StoneManager.js` | All the stones: placing them in the room (XR) or in the desktop row, grab and hover, the held-stone fit logic (shrink, charge, snap), seating, and the delayed complete surge. Emits the `stone:*` and `gauntlet:complete` events. |
 
 ### vfx/
@@ -93,7 +94,7 @@ docs/                 this file
 | File | Responsibility |
 |---|---|
 | `math.js` | `clamp01`, `fadeOut`, `easeOut`, `pick`, `randInt`, `shuffled`. |
-| `debug.js` | `DEBUG` (on with `?debug`), `debugLog()`, and `FpsReadout`, the head-locked FPS label shown in DEBUG only. |
+| `debug.js` | `DEBUG` (on with `?debug`), `DEBUG_JOINTS` (on with `?debug&joints`), `debugLog()`, and `FpsReadout`, the FPS label on the glove shown in DEBUG only. |
 
 ## Conventions
 
@@ -105,13 +106,13 @@ docs/                 this file
 
 ## Startup
 
-0. `index.html` preloads `assets/models/gauntlet.glb` (`<link rel="preload">`), so the largest download starts with the page instead of after the app has started up; `GLTFLoader` then reuses it. Keep its `href` in step with `MODEL_URL`.
+0. `index.html` preloads `assets/models/gauntlet_rigged.glb` (`<link rel="preload">`), so the largest download starts with the page instead of after the app has started up; `GLTFLoader` then reuses it. Keep its `href` in step with `MODEL_URL`.
 1. `main.js` creates `App` and calls `start()`.
 2. `App.start()` starts the animation loop, which renders the preview while loading.
-3. `AssetLoader.load()` loads everything. The glove model is attached as soon as it arrives.
+3. `AssetLoader.load()` loads everything. As soon as the glove model arrives, still in its bind pose: `Gauntlet.attachModel` (finds the wrist bone), `HandRig.setUp` (collects the bones and their rest poses, detects their axis convention) and `StoneManager.setUp` (takes the stones off the glove; the sockets stay on their bones).
 4. When the assets are ready:
    - the VFX batches are created from the textures;
-   - the glove surface is sampled;
+   - the glove surface is sampled (bind pose);
    - the FPS readout is created (DEBUG only);
    - the stones are placed in the desktop row.
 5. `renderer.compile()` pre-warms every shader, and the Enter AR button is enabled if immersive-ar is supported.
@@ -121,13 +122,15 @@ docs/                 this file
 ```
 clock.now / clock.dt (dt clamped to 0.1 s)
 if XR frame:
-    HandTracker.update            wrist pose, right thumb/index tips
-    Gauntlet.setWristPose         glove follows left wrist (hidden if not tracked)
+    HandTracker.update            right thumb/index tips
+    HandRig.update                left hand: glove frame from the wrist joint (Gauntlet.setXRPose,
+                                  hidden if the wrist isn't tracked), then every bone from its joint
     StoneManager.placeInRoom      once, the first frame a pose is available
     right hand: PinchDetector.update → StoneManager.updateGrab
 else:
-    Gauntlet.updatePreview        desktop spin
-Gauntlet.updateMatrixWorld        effects need this frame's socket positions
+    Gauntlet.updatePreview        desktop spin, bind pose
+Gauntlet.updateMatrixWorld        bones, sockets, fitted stones and wristFrame for this frame;
+                                  everything below reads their world positions from here
 if assets ready:
     VfxSystem.beginFrame          clear sprites, lines, light
     StoneManager.update           held stone, surge timer, stone scale/glow/sprites
@@ -146,7 +149,7 @@ Events fire synchronously. A fit that completes inside `StoneManager.update` the
 |---|---|---|---|
 | `input:gesture` | – | `XRSessionManager` (Enter AR tap), `DesktopControls` (key) | `AudioEngine`: create or resume the AudioContext |
 | `xr:session-start` | – | `XRSessionManager` | `App`: reset everything and hide the stones until the room placement |
-| `xr:session-end` | – | `XRSessionManager` | `App`: reset, clear the pinch, put the stones back in the desktop row |
+| `xr:session-end` | – | `XRSessionManager` | `App`: reset, clear the pinch, return the bones to the bind pose (`HandRig.reset`), put the stones back in the desktop row |
 | `app:reset-request` | – | `DesktopControls` (key `0`) | `App`: reset everything |
 | `stone:fit-request` | `{ name }` | `DesktopControls` (keys `1`–`6`) | `StoneManager`: start seating that stone |
 | `stone:grabbed` | `{ stone }` | `StoneManager` | (none) |
@@ -159,12 +162,14 @@ The charge sound is not event-driven. `GauntletSounds.update` reads the held sto
 ## Data flow
 
 ```
- XR frame ──► HandTracker ──► left wrist ──────────────► Gauntlet (anchor, sockets, surface)
-                    │                                        ▲
-                    └─► right tips ─► PinchDetector          │ socket / surface positions
-                                            │                │
- keys 1–6 ─► DesktopControls ─┐             ▼                │
-                              └─ stone:fit-request ─► StoneManager ◄─┘
+ XR frame ─┬─► HandRig ─► left joints ──────────────────────► Gauntlet (model root, bones, sockets, surface)
+           │                                                      ▲
+           └─► HandTracker ─► right tips                          │ socket / bone / surface positions
+                                    │                             │
+                                    ▼                             │
+ keys 1–6 ─► DesktopControls  PinchDetector                       │
+                    │               │                             │
+                    └───────────────┴────────────► StoneManager ◄─┘
                                                         │  grab, shrink, charge, snap, seat
                                                         │
                                    stone:fitted / gauntlet:complete (EventBus)
@@ -177,6 +182,33 @@ The charge sound is not event-driven. `GauntletSounds.update` reads the held sto
                                                                       │
                                                                   AudioEngine
 ```
+
+## Skinned glove and hand tracking
+
+The glove model (`gauntlet_rigged.glb`) is `Gauntlet_Body`, a skinned mesh, on the `Glove_Rig` skeleton. It has 25 bones, one per WebXR hand joint, with the same names (`wrist`, `thumb-metacarpal` … `pinky-finger-tip`). Each socket and stone hangs under the bone it sits on:
+- Mind: on `wrist`.
+- Power, Space, Reality and Soul: on the index, middle, ring and pinky metacarpals.
+- Time: on `thumb-phalanx-proximal`.
+
+Each XR frame, `HandRig.update`:
+1. If the left wrist joint has no pose, hides the glove (`Gauntlet.setXRPose(null)`) and stops.
+2. Places the model root so the wrist bone lands on the wrist joint: `wristJoint · jointToBone · inverse(wristBindPose)`. Anything parented to the model root (FPS readout, hum emitter) rides along.
+3. For every bone whose joint has a pose this frame: `bone.matrix = inverse(bone.parent.matrixWorld) · joint.matrixWorld · jointToBone`, decomposed into position, quaternion and scale. A joint without a pose keeps its bone's last pose.
+
+`jointToBone` turns WebXR joint axes into the rig's bone axes:
+- **WebXR joints:** −Z along the bone toward the fingertip, +Y out of the back of the hand.
+- **Blender bones:** +Y along the bone, +Z out of the back of the hand. These need a −90° turn about X.
+
+`HandRig.setUp` detects which convention the rig uses from the direction of `middle-finger-metacarpal` in the wrist bone's frame. A rig re-exported with WebXR axes then just works. With the Blender axes, the glove frame lands exactly where the old rigid attachment (the README's 180° turn about (0, 1, −1)/√2) put it.
+
+What reads positions from the bones (all after `Gauntlet.updateMatrixWorld`, every frame):
+- **Sockets:** `Stone.socketPose`, `Stone.seatNormalWorld` and `socket.matrixWorld`. Used for snap and seat (`StoneManager`), the charge ring, the fit burst, the lightning blast and the arcs (`vfx/`), and the fit sound emitter (`AudioEngine`). Seated stones are children of their sockets.
+- **Glove surface points:** each rides its strongest-weighted bone.
+- **Forearm line:** `Gauntlet.forearmPoint` and `forearmDirection` start at the wrist bone (`wristFrame`).
+
+On desktop the model stays in its bind pose and spins. After a session, `HandRig.reset()` restores the bind pose. The skinned mesh has `frustumCulled = false`, because its bounding volume doesn't follow the bones.
+
+`?debug&joints` adds the left hand's joint groups to the scene with a small `AxesHelper` on each joint (`JOINT_HELPER_SIZE`; red X, green Y, blue Z, in WebXR's axes, so blue runs back along each bone).
 
 ## Reset
 

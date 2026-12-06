@@ -5,8 +5,12 @@
  * such as GitHub Pages' /<repo-name>/.
  */
 
-/** The glove, its six stones and their sockets. */
-export const MODEL_URL = 'assets/models/gauntlet.glb';
+/**
+ * The skinned glove (Gauntlet_Body on the Glove_Rig skeleton, one bone per
+ * WebXR hand joint), its six stones and their sockets, which ride on bones.
+ * Keep the <link rel="preload"> in index.html in step with this path.
+ */
+export const MODEL_URL = 'assets/models/gauntlet_rigged.glb';
 
 /**
  * VFX textures (white shapes on transparent; tinted in the shader). The order

@@ -72,13 +72,16 @@ export class StoneManager {
 
   /**
    * Take every stone off the loaded glove and set up its record. Its socket
-   * stays on the glove for auto-fit.
-   * @param {THREE.Group} model gltf.scene of gauntlet.glb.
+   * stays on the glove (on its bone) for auto-fit. Call in the bind pose.
+   * @param {THREE.Group} model gltf.scene of the glove.
    */
   setUp(model) {
     const missing = [];
     model.updateMatrixWorld(true);
     const toGlove = model.matrixWorld.clone().invert();
+    const worldToGlove = model.getWorldQuaternion(new THREE.Quaternion()).invert();
+    /** From glove-frame directions into obj's own frame (bind pose). */
+    const gloveToLocal = (obj) => obj.getWorldQuaternion(new THREE.Quaternion()).premultiply(worldToGlove).invert();
     for (const def of STONE_DEFS) {
       const object = model.getObjectByName(def.name);
       if (!object) {
@@ -86,15 +89,19 @@ export class StoneManager {
         continue;
       }
       // Turn the stone so its table (flat top facet) faces up. The socket's seat
-      // normal is the direction the table faces while it sits on the glove.
+      // normal (glove frame) is the direction the table faces while it sits on
+      // the glove; turn it into the stone's own frame for the rest pose, and
+      // into the socket's frame so it can follow the bone.
       const socket = model.getObjectByName(def.socketName) || null;
       const n = socket && socket.userData.seat_normal_gltf;
       const restQuat = new THREE.Quaternion();
       const seatNormal = new THREE.Vector3(0, 0, -1); // glove back, if the socket has no normal
       if (Array.isArray(n) && n.length === 3) {
         seatNormal.set(...n).normalize();
-        restQuat.setFromUnitVectors(seatNormal, UP);
+        restQuat.setFromUnitVectors(seatNormal.clone().applyQuaternion(gloveToLocal(object)), UP);
       }
+      const seatNormalLocal = seatNormal.clone();
+      if (socket) seatNormalLocal.applyQuaternion(gloveToLocal(socket));
       if (!socket) console.warn(`${def.name} has no matching socket, so it can't be fitted.`);
       const socketLocal = socket ? socket.getWorldPosition(new THREE.Vector3()).applyMatrix4(toGlove) : null;
       // Each stone has its own material, so its glow can change without cloning.
@@ -110,7 +117,7 @@ export class StoneManager {
       const pedestal = new THREE.Mesh(this.pedestalGeometry, this.pedestalMaterial);
       this.root.add(object, pedestal); // re-parenting removes the stone from the glove
       object.scale.setScalar(DISPLAY_SCALE_FREE);
-      this.stones.push(new Stone({ def, object, socket, socketLocal, seatNormal, restQuat, mats, radius, pedestal }));
+      this.stones.push(new Stone({ def, object, socket, socketLocal, seatNormalLocal, restQuat, mats, radius, pedestal }));
     }
     if (missing.length) console.error(`gauntlet.glb is missing stone(s): ${missing.join(', ')}`);
   }
