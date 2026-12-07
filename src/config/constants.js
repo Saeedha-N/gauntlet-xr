@@ -17,8 +17,8 @@ export const HOVER_RADIUS = 0.08;
 export const HOVER_SCALE = 1.1;             // × normal size while hovered
 export const HOVER_EMISSIVE_BOOST = 2.0;    // × normal emissiveIntensity while hovered
 // Scatter ring around the user's position when AR starts.
-export const SCATTER_MIN_RADIUS = 0.8;
-export const SCATTER_MAX_RADIUS = 1.5;
+export const SCATTER_MIN_RADIUS = 0.45;       // m, horizontally from the head: within arm's reach
+export const SCATTER_MAX_RADIUS = 0.6;
 export const SCATTER_ARC_DEG = 180;         // centered on the starting view direction: front and both sides
 export const SCATTER_JITTER = 0.2;          // random angle jitter, as a fraction of the angle between stones
 export const STONE_HEIGHT = 0.95;           // stone center above the floor (about waist height)
@@ -49,7 +49,7 @@ export const COMPLETE_SURGE_DELAY = 0.6;    // s after the last stone starts its
 export const DESKTOP_ROW_Y = 1.42;
 export const DESKTOP_ROW_Z = -0.05;
 export const DESKTOP_ROW_HALF_WIDTH = 0.3;
-export const STONE_PEDESTAL_CLEARANCE = 0.4; // m: no scattered stone closer than this (horizontally) to the glove pedestal
+export const STONE_PEDESTAL_CLEARANCE = 0.25; // m: no scattered stone closer than this (horizontally) to the glove pedestal
 
 // --- Desktop preview (no headset) ------------------------------------------
 // The desktop world has its floor at y = 0. The glove pedestal is placed as if
